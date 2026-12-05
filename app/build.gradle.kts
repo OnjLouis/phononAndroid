@@ -6,18 +6,15 @@ import java.util.Base64
 plugins { id("com.android.application") version "8.7.3" }
 
 val staged = file(providers.gradleProperty("phononStaging").get())
-val timingPreview = providers.gradleProperty("phononWordTimingPreview").isPresent
 android {
     namespace = "me.onj.phonon.android"
     compileSdk = 35
     defaultConfig {
-        applicationId = if (timingPreview) "me.onj.phonon.android.preview" else "me.onj.phonon.android"
+        applicationId = "me.onj.phonon.android"
         minSdk = 28
         targetSdk = 35
-        versionCode = if (timingPreview) 11 else 10
-        versionName = if (timingPreview) "1.0.6-preview.1" else "1.0.5"
-        manifestPlaceholders["phononLabel"] = if (timingPreview) "Phonon Preview" else "Phonon"
-        buildConfigField("boolean", "WORD_TIMING_PREVIEW", timingPreview.toString())
+        versionCode = 11
+        versionName = "1.0.6"
         testInstrumentationRunner = providers.gradleProperty("phononTestRunner")
             .orElse("me.onj.phonon.android.EngineProbe").get()
         ndk { abiFilters += "arm64-v8a" }

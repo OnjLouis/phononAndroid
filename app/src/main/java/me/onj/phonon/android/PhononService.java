@@ -137,7 +137,7 @@ public final class PhononService extends TextToSpeechService {
                 String original = text == null ? "" : text.toString();
                 PauseLength pause = PauseLength.selected(this);
                 NativeEngine.MarkerSink markers = null;
-                if (BuildConfig.WORD_TIMING_PREVIEW && !original.isEmpty()
+                if (!original.isEmpty()
                         && original.length() <= WordHighlight.MAX_TEXT_LENGTH && draftToken == null
                         && WordHighlight.compatible(request.getSpeechRate(), request.getPitch(), pause == PauseLength.DEFAULT)
                         && BootStorage.unlocked(this)

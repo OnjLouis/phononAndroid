@@ -17,6 +17,8 @@ Phonon once after updating and let it prepare the built-in voices. An imported
 system voice stays private until unlock; Phonon uses a built-in voice of the
 same language while the phone is still locked.
 
+Version 1.0.6 adds optional word highlighting in compatible reading apps.
+
 Open **Manage imported voices**, choose **Add voice** and pick a compatible
 Phonon .safetensors file in Files. Use **Preview voice** before saving; the
 sample uses English until you choose a language. Enter a name and select one of
@@ -46,6 +48,14 @@ Turn on **Play when voice changes** to hear a sample when you choose a voice.
 **Longer** to change sustained quiet gaps, or keep **Default** for the original
 gap timing. This does not change punctuation or the speaking rate.
 
+To follow along word by word, enable **Word highlighting (experimental)** and
+select Phonon in a reader that supports Android word highlighting. Use normal
+speed and pitch and leave **Pause length** at **Default**. Word starts are
+estimates. Phonon still reads aloud without highlighting when these settings
+are changed or the reader sends a very long passage in a single request.
+This setting is off by default. If you installed Phonon Preview for testing,
+you can remove it after selecting the regular Phonon engine in your reader.
+
 **Help** is in the top bar. The **About** section links to
 [Gradium](https://gradium.ai/) and [Andre's software catalogue](https://onj.me/software/).
 
@@ -69,17 +79,6 @@ apply `native/ptts-android-inline.patch` and then
 `native/ptts-english-sterling.patch` and `native/ptts-android-voice-import.patch`
 before building `ptts-ffi`.
 
-## Word Highlighting Preview
-
-The experimental Android build installs as **Phonon Preview**, separately from
-Phonon. Keep your usual TalkBack engine. Open Phonon Preview, enable **Word
-highlighting (experimental)**, then select it as the speech engine in your reader.
-For this first test, use normal speed and pitch and leave Phonon's pause length
-at Default. Other settings and very long requests still speak but do not produce
-word markers. Uninstall Phonon Preview to remove it without affecting Phonon.
-
-The timing code builds on [Christian Alfoni's xn-ptts prototype](https://github.com/christianalfoni/xn-ptts/pull/1)
-and estimates word starts from the current model. Apply
-`native/ptts-android-word-timing.patch` after the existing Android patches on
-xn-ptts 0.7.0. Build the separate preview package with
-`-PphononWordTimingPreview`. It is not distributed by the stable updater.
+For the word timing support from 1.0.6 onward, also apply
+`native/ptts-android-word-timing.patch` after those three patches. This code
+builds on [Christian Alfoni's xn-ptts prototype](https://github.com/christianalfoni/xn-ptts/pull/1).

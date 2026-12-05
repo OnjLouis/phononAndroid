@@ -1,7 +1,7 @@
 package me.onj.phonon.android;
 
 final class WordHighlight {
-    static final String KEY = "previewWordHighlight";
+    static final String KEY = "wordHighlighting";
     static final int MAX_TEXT_LENGTH = 1024;
     private final String text;
     private int nextOffset;
@@ -10,7 +10,7 @@ final class WordHighlight {
     WordHighlight(String text) { this.text = text; }
 
     static boolean compatible(int rate, int pitch, boolean defaultPause) {
-        // This preview uses the unmodified model's sample clock.
+        // Markers use the unmodified model's sample clock.
         return rate == 100 && pitch == 100 && defaultPause;
     }
 

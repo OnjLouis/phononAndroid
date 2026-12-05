@@ -140,16 +140,13 @@ public final class MainActivity extends Activity {
         stop.setEnabled(false);
         heading(page, "System", 20);
         button(page, "Open text-to-speech settings", this::openSpeechSettings);
-        if (BuildConfig.WORD_TIMING_PREVIEW) {
-            CheckBox highlighting = new CheckBox(this);
-            highlighting.setText("Word highlighting (experimental)");
-            highlighting.setChecked(preferences.getBoolean(WordHighlight.KEY, false));
-            highlighting.setOnCheckedChangeListener((view, checked) ->
-                    preferences.edit().putBoolean(WordHighlight.KEY, checked).apply());
-            page.addView(highlighting);
-        } else {
-            updates = button(page, "Check for updates", this::checkUpdates);
-        }
+        CheckBox highlighting = new CheckBox(this);
+        highlighting.setText("Word highlighting (experimental)");
+        highlighting.setChecked(preferences.getBoolean(WordHighlight.KEY, false));
+        highlighting.setOnCheckedChangeListener((view, checked) ->
+                preferences.edit().putBoolean(WordHighlight.KEY, checked).apply());
+        page.addView(highlighting);
+        updates = button(page, "Check for updates", this::checkUpdates);
         heading(page, "About", 20);
         button(page, "Uses Gradium Phonon · gradium.ai", () -> openWebsite(GRADIUM_URL));
         button(page, "Andre's software catalogue", () -> openWebsite(SOFTWARE_URL));
@@ -194,7 +191,7 @@ public final class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         LinearLayout page = paddedPage(scroll);
         helpSection(page, "What's new in " + BuildConfig.VERSION_NAME,
-                "Import compatible Phonon voice files and use them in previews or for system speech.");
+                "Optional word highlighting in compatible reading apps.");
         helpSection(page, "Use with TalkBack",
                 "Set Phonon as the preferred engine in Android text-to-speech settings. "
                         + "Choose a voice and tap Use this voice for system speech to use it in TalkBack. "
@@ -204,6 +201,10 @@ public final class MainActivity extends Activity {
                         + "Use Android text-to-speech settings for speaking rate and pitch. "
                         + "Changing languages preserves your preview text. Tap Reset Sample for the built-in text. "
                         + "Pause length adjusts quiet gaps in both previews and system speech. Default leaves those gaps unchanged.");
+        helpSection(page, "Word highlighting",
+                "Turn on Word highlighting (experimental), then select Phonon in a compatible reading app. "
+                        + "Use normal rate and pitch and leave Pause length at Default. "
+                        + "Word positions are estimates. Other settings and very long requests still speak without highlighting.");
         helpSection(page, "Imported voices",
                 "Open Manage imported voices, choose Add voice and pick a compatible .safetensors file from Files. "
                         + "Enter its name and choose a supported spoken language. Imports stay on this device; "
