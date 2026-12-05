@@ -6,6 +6,10 @@
 #include "ptts.h"
 
 extern bool phonon_register_imported_voice(PttsHandle *handle, const char *path);
+typedef bool (*PhononMarkerFn)(uint32_t frame, uint32_t start, uint32_t end, void *user);
+extern bool phonon_speak_with_markers(
+    PttsHandle *handle, const char *text, PttsFrameFn audio, PhononMarkerFn marker,
+    void *user, PttsResult *result);
 #include "sonic.h"
 
 #define SAMPLE_RATE PAUSE_SAMPLE_RATE
@@ -15,12 +19,21 @@ typedef struct {
     JNIEnv *env;
     jobject sink;
     jmethodID accept;
+    jobject markers;
+    jmethodID mark;
     jbyteArray output;
     sonicStream sonic;
     PauseLength pause;
     float buffered[BLOCK_SAMPLES];
     size_t buffered_count;
 } Render;
+
+static bool mark(uint32_t frame, uint32_t start, uint32_t end, void *user) {
+    Render *state = user;
+    JNIEnv *env = state->env;
+    return (*env)->CallBooleanMethod(env, state->markers, state->mark,
+        (jint)frame, (jint)start, (jint)end) == JNI_TRUE && !(*env)->ExceptionCheck(env);
+}
 
 static bool send(Render *state, const float *samples, int count) {
     jbyte bytes[BLOCK_SAMPLES * 2];
@@ -114,7 +127,7 @@ JNIEXPORT jboolean JNICALL Java_me_onj_phonon_android_NativeEngine_registerImpor
 
 JNIEXPORT jboolean JNICALL Java_me_onj_phonon_android_NativeEngine_render(
     JNIEnv *env, jclass cls, jlong pointer, jbyteArray text, jbyteArray lang,
-    jbyteArray voice, jfloat speed, jfloat pitch, jint pause, jobject sink) {
+    jbyteArray voice, jfloat speed, jfloat pitch, jint pause, jobject sink, jobject markers) {
     (void)cls;
     PttsHandle *handle = (PttsHandle *)(intptr_t)pointer;
     jbyte *content = NULL, *language = NULL, *name = NULL;
@@ -139,9 +152,17 @@ JNIEXPORT jboolean JNICALL Java_me_onj_phonon_android_NativeEngine_render(
         sonicSetSpeed(state.sonic, speed);
         sonicSetPitch(state.sonic, pitch);
     }
+    if (markers && !state.sonic && state.pause.mode == PAUSE_DEFAULT) {
+        jclass type = (*env)->GetObjectClass(env, markers);
+        state.mark = (*env)->GetMethodID(env, type, "mark", "(III)Z");
+        if (!state.mark) goto done;
+        state.markers = markers;
+    }
     if (!ptts_set_language(handle, (const char *)language) || !ptts_set_voice(handle, (const char *)name)) goto done;
     PttsResult result;
-    ok = ptts_speak(handle, (const char *)content, frames, &state, &result);
+    ok = state.markers
+        ? phonon_speak_with_markers(handle, (const char *)content, frames, mark, &state, &result)
+        : ptts_speak(handle, (const char *)content, frames, &state, &result);
     if (ok && !(*env)->ExceptionCheck(env)) {
         if (state.sonic) ok = sonicFlushStream(state.sonic) && drain(&state);
         if (ok && state.pause.mode != PAUSE_DEFAULT) {

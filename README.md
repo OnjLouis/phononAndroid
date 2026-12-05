@@ -68,3 +68,18 @@ The arm64 runtime is built from `xn-ptts` 0.7.0. For the shipped runtime,
 apply `native/ptts-android-inline.patch` and then
 `native/ptts-english-sterling.patch` and `native/ptts-android-voice-import.patch`
 before building `ptts-ffi`.
+
+## Word Highlighting Preview
+
+The experimental Android build installs as **Phonon Preview**, separately from
+Phonon. Keep your usual TalkBack engine. Open Phonon Preview, enable **Word
+highlighting (experimental)**, then select it as the speech engine in your reader.
+For this first test, use normal speed and pitch and leave Phonon's pause length
+at Default. Other settings and very long requests still speak but do not produce
+word markers. Uninstall Phonon Preview to remove it without affecting Phonon.
+
+The timing code builds on [Christian Alfoni's xn-ptts prototype](https://github.com/christianalfoni/xn-ptts/pull/1)
+and estimates word starts from the current model. Apply
+`native/ptts-android-word-timing.patch` after the existing Android patches on
+xn-ptts 0.7.0. Build the separate preview package with
+`-PphononWordTimingPreview`. It is not distributed by the stable updater.

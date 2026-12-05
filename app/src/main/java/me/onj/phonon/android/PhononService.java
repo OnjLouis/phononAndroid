@@ -134,8 +134,23 @@ public final class PhononService extends TextToSpeechService {
                 }
                 if (token != generation.get()) return;
                 if (callback.start(NativeEngine.SAMPLE_RATE, AudioFormat.ENCODING_PCM_16BIT, 1) != SUCCESS) return;
-                boolean ok = text == null || text.toString().trim().isEmpty() || active.speak(text.toString(), selected,
-                        request.getSpeechRate(), request.getPitch(), PauseLength.selected(this), (pcm, length) -> {
+                String original = text == null ? "" : text.toString();
+                PauseLength pause = PauseLength.selected(this);
+                NativeEngine.MarkerSink markers = null;
+                if (BuildConfig.WORD_TIMING_PREVIEW && !original.isEmpty()
+                        && original.length() <= WordHighlight.MAX_TEXT_LENGTH && draftToken == null
+                        && WordHighlight.compatible(request.getSpeechRate(), request.getPitch(), pause == PauseLength.DEFAULT)
+                        && BootStorage.unlocked(this)
+                        && getSharedPreferences("phonon", MODE_PRIVATE).getBoolean(WordHighlight.KEY, false)) {
+                    WordHighlight ranges = new WordHighlight(original);
+                    markers = (frame, start, end) -> {
+                        if (destroyed || token != generation.get()) return false;
+                        if (ranges.accept(frame, start, end)) callback.rangeStart(frame, start, end);
+                        return true;
+                    };
+                }
+                boolean ok = original.trim().isEmpty() || active.speak(original, selected,
+                        request.getSpeechRate(), request.getPitch(), pause, (pcm, length) -> {
                             int max = callback.getMaxBufferSize() & ~1;
                             if (max == 0 || destroyed || token != generation.get()) return false;
                             for (int offset = 0; offset < length; offset += max) {
@@ -143,7 +158,7 @@ public final class PhononService extends TextToSpeechService {
                                         || callback.audioAvailable(pcm, offset, Math.min(max, length - offset)) != SUCCESS) return false;
                             }
                             return true;
-                        });
+                        }, markers);
                 if (token != generation.get() || destroyed) return;
                 if (ok) callback.done(); else callback.error();
             } catch (Exception | LinkageError error) {

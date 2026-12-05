@@ -8,6 +8,7 @@ final class NativeEngine implements AutoCloseable {
     static { System.loadLibrary("phonon_android"); }
 
     interface AudioSink { boolean accept(byte[] pcm, int length); }
+    interface MarkerSink { boolean mark(int frame, int start, int end); }
 
     private long handle;
     private String loadedImport;
@@ -20,9 +21,14 @@ final class NativeEngine implements AutoCloseable {
     }
 
     boolean speak(String text, VoiceCatalog.Entry voice, int rate, int pitch, PauseLength pause, AudioSink sink) {
+        return speak(text, voice, rate, pitch, pause, sink, null);
+    }
+
+    boolean speak(String text, VoiceCatalog.Entry voice, int rate, int pitch, PauseLength pause,
+                  AudioSink sink, MarkerSink markers) {
         String name = voice.importFile() == null ? voice.modelName() : "_phonon_import";
         return render(handle, utf8(text), utf8(voice.language()), utf8(name),
-                scale(rate, 3f), scale(pitch, 2f), pause.nativeMode, sink);
+                scale(rate, 3f), scale(pitch, 2f), pause.nativeMode, sink, markers);
     }
 
     boolean prepareVoice(VoiceCatalog.Entry voice) {
@@ -50,6 +56,6 @@ final class NativeEngine implements AutoCloseable {
     private static native long open(byte[] path);
     private static native boolean registerImport(long handle, byte[] path);
     private static native boolean render(long handle, byte[] text, byte[] lang, byte[] voice,
-                                         float speed, float pitch, int pause, AudioSink sink);
+                                         float speed, float pitch, int pause, AudioSink sink, MarkerSink markers);
     private static native void dispose(long handle);
 }

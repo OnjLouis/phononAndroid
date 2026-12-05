@@ -140,7 +140,16 @@ public final class MainActivity extends Activity {
         stop.setEnabled(false);
         heading(page, "System", 20);
         button(page, "Open text-to-speech settings", this::openSpeechSettings);
-        updates = button(page, "Check for updates", this::checkUpdates);
+        if (BuildConfig.WORD_TIMING_PREVIEW) {
+            CheckBox highlighting = new CheckBox(this);
+            highlighting.setText("Word highlighting (experimental)");
+            highlighting.setChecked(preferences.getBoolean(WordHighlight.KEY, false));
+            highlighting.setOnCheckedChangeListener((view, checked) ->
+                    preferences.edit().putBoolean(WordHighlight.KEY, checked).apply());
+            page.addView(highlighting);
+        } else {
+            updates = button(page, "Check for updates", this::checkUpdates);
+        }
         heading(page, "About", 20);
         button(page, "Uses Gradium Phonon · gradium.ai", () -> openWebsite(GRADIUM_URL));
         button(page, "Andre's software catalogue", () -> openWebsite(SOFTWARE_URL));

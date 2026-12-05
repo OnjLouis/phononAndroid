@@ -1,0 +1,1876 @@
+diff --git a/ptts-ffi/src/cpu.rs b/ptts-ffi/src/cpu.rs
+index fecd869..0bea492 100644
+--- a/ptts-ffi/src/cpu.rs
++++ b/ptts-ffi/src/cpu.rs
+@@ -113,23 +113,58 @@ impl Engine {
+         &mut self,
+         text: &str,
+         sink: &mut dyn FnMut(&[f32]) -> bool,
++    ) -> Result<PttsResult, String> {
++        self.speak_with_markers(text, sink, None)
++    }
++
++    pub fn speak_with_markers(
++        &mut self,
++        text: &str,
++        sink: &mut dyn FnMut(&[f32]) -> bool,
++        mut marker: Option<&mut dyn FnMut(u32, u32, u32) -> bool>,
+     ) -> Result<PttsResult, String> {
+         let start = std::time::Instant::now();
++        let timed = marker.is_some();
++        let utf16_offsets = if timed {
++            text.chars().scan(0u32, |offset, ch| {
++                let start = *offset;
++                *offset += ch.len_utf16() as u32;
++                Some(start)
++            }).chain(std::iter::once(text.encode_utf16().count() as u32)).collect::<Vec<_>>()
++        } else {
++            Vec::new()
++        };
+         let opts = SpeechOptions {
+             voice: self.voice.clone(),
+             temperature: self.temperature,
+             seed: self.seed,
++            timings: timed,
++            timing_source: timed.then(|| text.to_owned()),
+             ..Default::default()
+         };
+         let text = self.normalize.apply(text);
+-        let stream = self.synth.stream_with(&text, &opts).map_err(|e| e.to_string())?;
++        let mut stream = self.synth.stream_with(&text, &opts).map_err(|e| e.to_string())?;
+         let (mut samples, mut ttfa) = (0, None);
++        let mut sent = 0;
+         // Dropping the stream on an early return stops generation.
+-        for pcm in stream {
++        'speech: while let Some(pcm) = stream.next() {
+             let pcm = pcm.map_err(|e| e.to_string())?;
+             if pcm.is_empty() {
+                 continue;
+             }
++            if let Some(marker) = marker.as_mut() {
++                let words = stream.word_timings();
++                for word in &words[sent..] {
++                    let frames = (word.from * stream.sample_rate() as f32).round() as u32;
++                    if let (Some(start), Some(end)) =
++                        (utf16_offsets.get(word.start), utf16_offsets.get(word.end))
++                        && !marker(frames, *start, *end)
++                    {
++                        break 'speech;
++                    }
++                }
++                sent = words.len();
++            }
+             ttfa.get_or_insert(start.elapsed());
+             samples += pcm.len();
+             if !sink(&pcm) {
+diff --git a/ptts-ffi/src/lib.rs b/ptts-ffi/src/lib.rs
+index 917d6e4..a1221eb 100644
+--- a/ptts-ffi/src/lib.rs
++++ b/ptts-ffi/src/lib.rs
+@@ -54,6 +54,9 @@ pub struct PttsResult {
+ /// `ptts_speak` returns normally with what was produced.
+ pub type PttsFrameFn = extern "C" fn(*const f32, usize, *mut c_void) -> bool;
+ 
++#[cfg(not(target_vendor = "apple"))]
++pub type PhononMarkerFn = extern "C" fn(u32, u32, u32, *mut c_void) -> bool;
++
+ thread_local! {
+     /// The last `ptts_new` failure on this thread. Thread-local, so a failure elsewhere cannot
+     /// free the string a caller is still reading.
+@@ -151,6 +154,38 @@ pub unsafe extern "C" fn ptts_speak(
+     }
+ }
+ 
++/// Audio plus approximate word-start markers (sample frame and UTF-16 text range).
++///
++/// # Safety
++/// The arguments have the same lifetime and validity requirements as ptts_speak.
++#[cfg(not(target_vendor = "apple"))]
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn phonon_speak_with_markers(
++    h: *mut PttsHandle,
++    text: *const c_char,
++    audio: PttsFrameFn,
++    marker: PhononMarkerFn,
++    user: *mut c_void,
++    out: *mut PttsResult,
++) -> bool {
++    let h = unsafe { &mut *h };
++    let text = unsafe { CStr::from_ptr(text) }.to_string_lossy();
++    match guarded(|| h.engine.speak_with_markers(
++        &text,
++        &mut |pcm| audio(pcm.as_ptr(), pcm.len(), user),
++        Some(&mut |frame, start, end| marker(frame, start, end, user)),
++    )) {
++        Ok(result) => {
++            unsafe { *out = result; }
++            true
++        }
++        Err(error) => {
++            h.last_error = Some(c_string(&error));
++            false
++        }
++    }
++}
++
+ /// Voice names, sorted, as one NUL-separated block ending in a second NUL. Borrowed.
+ ///
+ /// # Safety
+diff --git a/ptts/src/align.rs b/ptts/src/align.rs
+new file mode 100644
+index 0000000..424595f
+--- /dev/null
++++ b/ptts/src/align.rs
+@@ -0,0 +1,768 @@
++//! Word timings from the flow LM's attention over the text it was prompted with.
++//!
++//! A frame is one step of the flow LM, `1 / frame_rate` seconds of audio (80 ms at the
++//! 12.5 Hz Phonon codec). While generating, the new frame's query attends over the text
++//! tokens sitting in the KV cache. [`crate::transformer::TextSpan`] reads that row, averaged
++//! over the heads of one layer. [`WordClock`] walks the rows monotonically — at most one
++//! text token forward per frame, and only when a later token outweighs the current one — and turns the path into [`WordTiming`]s for the words of the caller's text.
++//!
++//! The walk is the one the browser highlighter this was built from used, and it is
++//! prefix-stable: a word's time does not move once it has been emitted, so timings can be
++//! reported as frames arrive. Nothing here runs unless a caller asks. The attention read
++//! itself lives in the transformer and is skipped entirely when no span is passed.
++//!
++//! Normalization and chunking rewrite the text the model sees. [`map_utterance`] lines the
++//! model's tokens back up with the words of the text the caller passed, before that
++//! rewriting, so a timing's offsets address that text.
++
++use crate::Tokenizer;
++use crate::plan::Chunk;
++use crate::tts_model::prepare_text_prompt;
++use crate::{Error, Result};
++
++/// One word of the caller's text, and when it is spoken.
++///
++/// `start` and `end` are Unicode scalar offsets into the text that was synthesized, before
++/// normalization: `text.chars().skip(start).take(end - start)` is `word`. Times are seconds
++/// from the start of the utterance's audio, on the model's frame grid.
++#[derive(Clone, Debug, PartialEq, serde::Serialize)]
++pub struct WordTiming {
++    pub word: String,
++    pub start: usize,
++    pub end: usize,
++    /// Seconds from the start of the utterance.
++    pub from: f32,
++    /// Seconds from the start of the utterance. Equal to `from` for a word the alignment
++    /// never landed on, so it takes no time of its own.
++    pub to: f32,
++}
++
++/// A word of the caller's text, with both offset kinds the mapping needs.
++#[derive(Clone, Debug)]
++struct OrigWord {
++    word: String,
++    start_byte: usize,
++    end_byte: usize,
++    start: usize,
++    end: usize,
++}
++
++/// Which original word each text token of each chunk attends for.
++pub struct UtteranceMap {
++    words: Vec<OrigWord>,
++    /// Parallel to the chunks [`map_utterance`] was given: one entry per text token, the
++    /// original word it belongs to, or `None` for a token that is not a word (a period the
++    /// prompt preparation added, for example).
++    token_words: Vec<Vec<Option<u32>>>,
++}
++
++impl UtteranceMap {
++    /// A clock that turns attention rows into [`WordTiming`]s, in utterance order.
++    ///
++    /// `frame_rate` is the codec's, `TTSConfig::mimi.frame_rate`: a frame lasts
++    /// `1 / frame_rate` seconds.
++    pub fn clock(&self, frame_rate: f64) -> WordClock {
++        WordClock {
++            words: self.words.clone(),
++            token_words: self.token_words.clone(),
++            chunk: 0,
++            token_word: Vec::new(),
++            frame: 0,
++            frame_rate,
++            prev_token: 0,
++            open: None,
++            cursor: 0,
++        }
++    }
++
++    /// The original words, in order.
++    pub fn words(&self) -> impl Iterator<Item = &str> {
++        self.words.iter().map(|word| word.word.as_str())
++    }
++}
++
++/// Walks attention rows into word timings as frames arrive.
++///
++/// Feed each chunk with [`Self::begin_chunk`] before its rows, [`Self::push`] once per frame,
++/// and [`Self::end_chunk`] when the chunk's audio is finished. [`Self::push`] returns the
++/// words whose end time that frame fixed; [`Self::end_chunk`] returns the words still open,
++/// including the last one, which runs to the end of the chunk.
++pub struct WordClock {
++    words: Vec<OrigWord>,
++    token_words: Vec<Vec<Option<u32>>>,
++    chunk: usize,
++    token_word: Vec<Option<u32>>,
++    frame: usize,
++    frame_rate: f64,
++    prev_token: usize,
++    open: Option<OpenWord>,
++    /// Next original-word index to emit. Gaps the path skipped are emitted with no duration
++    /// of their own, so every word of the text is reported and the list stays in order.
++    cursor: usize,
++}
++
++struct OpenWord {
++    index: usize,
++    from_frame: usize,
++}
++
++impl WordClock {
++    /// Start-only markers for Android. Do not wait to learn a word's end,
++    /// and do not emit markers for words that the attention walk skipped.
++    pub(crate) fn push_starts(&mut self, row: &[f32]) -> Vec<WordTiming> {
++        let token = step_token(self.prev_token, row);
++        self.prev_token = token;
++        let frame = self.frame;
++        self.frame += 1;
++        if let Some(index) = self.token_word.get(token).copied().flatten().map(|word| word as usize)
++            && index >= self.cursor
++        {
++            self.cursor = index + 1;
++            return vec![self.timing(index, frame, frame)];
++        }
++        Vec::new()
++    }
++
++    /// The next chunk's token-to-word map. Past the last chunk it records nothing.
++    pub fn begin_chunk(&mut self) {
++        self.token_word = self.token_words.get(self.chunk).cloned().unwrap_or_default();
++        self.chunk += 1;
++        // Each chunk's tokens start again at 0. The frame clock does not.
++        self.prev_token = 0;
++    }
++
++    /// One frame's attention row over the chunk's text tokens, in token order.
++    pub fn push(&mut self, row: &[f32]) -> Vec<WordTiming> {
++        let token = step_token(self.prev_token, row);
++        self.prev_token = token;
++        let word = self.token_word.get(token).copied().flatten().map(|index| index as usize);
++        let frame = self.frame;
++        self.frame += 1;
++        match word {
++            Some(index) => self.advance_to(index, frame),
++            // A token with no word of its own, such as the period a prompt gains, keeps the
++            // word already open so the tail of the chunk still belongs to it.
++            None => Vec::new(),
++        }
++    }
++
++    /// Close the chunk: the open word runs to the end of its audio, and any word of this
++    /// chunk the path never reached is reported at that boundary.
++    pub fn end_chunk(&mut self) -> Vec<WordTiming> {
++        let last = self.token_word.iter().flatten().copied().max().map(|index| index as usize);
++        let mut out = Vec::new();
++        if let Some(open) = self.open.take() {
++            out.extend(self.emit_gap(open.index, open.from_frame));
++            out.push(self.timing(open.index, open.from_frame, self.frame));
++            self.cursor = open.index + 1;
++        }
++        if let Some(last) = last {
++            out.extend(self.emit_gap(last + 1, self.frame));
++        }
++        out
++    }
++
++    fn advance_to(&mut self, index: usize, frame: usize) -> Vec<WordTiming> {
++        if let Some(open) = &self.open
++            && open.index == index
++        {
++            return Vec::new();
++        }
++        // A backwards step would be the path leaving a word and coming back. The token walk
++        // does not do that; ignore it if a map ever did.
++        if let Some(open) = &self.open
++            && index < open.index
++        {
++            return Vec::new();
++        }
++        let mut out = Vec::new();
++        if let Some(open) = self.open.take() {
++            out.extend(self.emit_gap(open.index, open.from_frame));
++            out.push(self.timing(open.index, open.from_frame, frame));
++            self.cursor = open.index + 1;
++        }
++        out.extend(self.emit_gap(index, frame));
++        self.open = Some(OpenWord { index, from_frame: frame });
++        out
++    }
++
++    fn emit_gap(&mut self, until: usize, frame: usize) -> Vec<WordTiming> {
++        let mut out = Vec::new();
++        while self.cursor < until && self.cursor < self.words.len() {
++            out.push(self.timing(self.cursor, frame, frame));
++            self.cursor += 1;
++        }
++        out
++    }
++
++    fn timing(&self, index: usize, from_frame: usize, to_frame: usize) -> WordTiming {
++        let word = &self.words[index];
++        WordTiming {
++            word: word.word.clone(),
++            start: word.start,
++            end: word.end,
++            from: secs(from_frame, self.frame_rate),
++            to: secs(to_frame, self.frame_rate),
++        }
++    }
++}
++
++/// The token a frame attends, given the token the previous frame attended.
++///
++/// Stays, or moves one token forward. The neighbour wins when it is the heavier of the two.
++/// A lighter neighbour is still crossed when some later token is the peak and heavier than the
++/// current one: a punctuation piece between two words is lighter than either, and refusing to
++/// step onto it pins the walk to the first word. An empty row leaves `prev` unchanged.
++pub fn step_token(prev: usize, row: &[f32]) -> usize {
++    if row.is_empty() {
++        return prev;
++    }
++    let prev = prev.min(row.len() - 1);
++    if prev + 1 >= row.len() {
++        return prev;
++    }
++    if row[prev + 1] > row[prev] {
++        return prev + 1;
++    }
++    let mut peak = prev;
++    for (index, weight) in row.iter().enumerate().skip(prev + 1) {
++        if *weight > row[peak] {
++            peak = index;
++        }
++    }
++    if peak > prev { prev + 1 } else { prev }
++}
++
++fn secs(frame: usize, frame_rate: f64) -> f32 {
++    if frame_rate <= 0.0 {
++        return 0.0;
++    }
++    let millis = (frame as f64 / frame_rate) * 1_000.0;
++    (millis.round() as f32) / 1_000.0
++}
++
++/// Map `chunks` of `text` back onto the words of `text`.
++///
++/// `text` is what the caller passed, before normalization and before the chunks were cut.
++/// `chunks` are what [`crate::plan::chunks`] produced from it, in order, so each chunk's text
++/// is already normalized. The tokenizer is the one that encoded them.
++pub fn map_utterance(
++    text: &str,
++    chunks: &[Chunk],
++    tokenizer: &dyn Tokenizer,
++) -> Result<UtteranceMap> {
++    let words = words_in(text);
++    let mut cursor = 0usize;
++    let orig_content = content_of(text, &words);
++    let mut token_words = Vec::with_capacity(chunks.len());
++    for chunk in chunks {
++        let spoken_words = whitespace_words(&chunk.text);
++        let spoken_content = content_of(&chunk.text, &spoken_spans(&chunk.text));
++        if (orig_content.len() - cursor).saturating_mul(spoken_content.len()) > 2_000_000 {
++            return Err(Error::unsupported("word timing input is too large"));
++        }
++        let (origins, advance) =
++            align_content(&orig_content[cursor..], &spoken_content, spoken_words.len());
++        cursor = (cursor + advance).min(orig_content.len());
++        let prepared = prepare_text_prompt(&chunk.text).0;
++        let spans = token_spans(tokenizer, &chunk.tokens, &prepared)?;
++        let prepared_at = prepared_to_chunk(&chunk.text, &prepared);
++        let mut tokens = Vec::with_capacity(spans.len());
++        for (start, end) in spans {
++            // A piece often begins on the space before its word (`▁the`). The first byte then
++            // sits between words; walk the span until a byte lands inside one.
++            let origin = (end > start)
++                .then(|| {
++                    (start..end).find_map(|byte| {
++                        let chunk_byte = prepared_at.get(byte).copied().flatten()?;
++                        let index = word_index(&spoken_words, chunk_byte)?;
++                        origins.get(index).copied().flatten()
++                    })
++                })
++                .flatten();
++            tokens.push(origin);
++        }
++        token_words.push(tokens);
++    }
++    Ok(UtteranceMap { words, token_words })
++}
++
++fn token_spans(
++    tokenizer: &dyn Tokenizer,
++    tokens: &[u32],
++    prepared: &str,
++) -> Result<Vec<(usize, usize)>> {
++    let spans = tokenizer.encode_spans(prepared).map_err(Error::from)?;
++    let known = spans.len() == tokens.len()
++        && spans.iter().zip(tokens).all(|(span, id)| span.0 == *id)
++        && spans.iter().any(|span| span.2 > span.1);
++    if known {
++        return Ok(spans.into_iter().map(|(_, start, end)| (start, end)).collect());
++    }
++    Ok(even_spans(tokens.len(), prepared))
++}
++
++/// A content character of `text`, and which of `words` (byte ranges) it falls in.
++struct Content {
++    ch: char,
++    word: u32,
++}
++
++fn content_of(text: &str, words: &[OrigWord]) -> Vec<Content> {
++    let mut out = Vec::new();
++    for word in words {
++        for ch in text[word.start_byte..word.end_byte].chars() {
++            if let Some(ch) = fold_char(ch) {
++                out.push(Content { ch, word: word_index_of(words, word) });
++            }
++        }
++    }
++    out
++}
++
++fn word_index_of(words: &[OrigWord], word: &OrigWord) -> u32 {
++    words.iter().position(|other| other.start_byte == word.start_byte).unwrap_or(0) as u32
++}
++
++/// Align `spoken` content onto a window of `orig`, starting at the beginning of `orig`.
++///
++/// Returns the original word each spoken word landed on, and how many `orig` content
++/// characters the match consumed.
++fn align_content(
++    orig: &[Content],
++    spoken: &[Content],
++    n_spoken_words: usize,
++) -> (Vec<Option<u32>>, usize) {
++    let window = spoken.len().saturating_mul(4).saturating_add(48).max(spoken.len());
++    let orig = &orig[..window.min(orig.len())];
++    let (n, m) = (orig.len(), spoken.len());
++    if m == 0 || n_spoken_words == 0 {
++        return (vec![None; n_spoken_words], 0);
++    }
++    // dp[i][j]: cost of consuming orig[..i] and spoken[..j]. Trailing orig is free, so the
++    // match can stop at the first sentence instead of dragging in the rest of the text.
++    let cols = m + 1;
++    let mut dp = vec![0u32; (n + 1) * cols];
++    let mut from = vec![0u8; (n + 1) * cols];
++    let at = |i: usize, j: usize| i * cols + j;
++    for i in 1..=n {
++        dp[at(i, 0)] = i as u32;
++        from[at(i, 0)] = 1; // delete orig
++    }
++    for j in 1..=m {
++        dp[at(0, j)] = j as u32;
++        from[at(0, j)] = 2; // insert spoken
++    }
++    for i in 1..=n {
++        for j in 1..=m {
++            let sub = dp[at(i - 1, j - 1)] + u32::from(orig[i - 1].ch != spoken[j - 1].ch);
++            let del = dp[at(i - 1, j)] + 1;
++            let ins = dp[at(i, j - 1)] + 1;
++            let (cost, how) = if sub <= del && sub <= ins {
++                (sub, 0u8)
++            } else if del <= ins {
++                (del, 1)
++            } else {
++                (ins, 2)
++            };
++            dp[at(i, j)] = cost;
++            from[at(i, j)] = how;
++        }
++    }
++    let mut end_i = 0;
++    for i in 1..=n {
++        if dp[at(i, m)] < dp[at(end_i, m)] {
++            end_i = i;
++        }
++    }
++    // Backtrack. `vote[spoken word][.]` collects original words its matched chars landed on.
++    let mut matched: Vec<Option<u32>> = vec![None; m];
++    let (mut i, mut j) = (end_i, m);
++    while i > 0 || j > 0 {
++        let how = if i == 0 {
++            2
++        } else if j == 0 {
++            1
++        } else {
++            from[at(i, j)]
++        };
++        match how {
++            0 => {
++                i -= 1;
++                j -= 1;
++                if orig[i].ch == spoken[j].ch {
++                    matched[j] = Some(orig[i].word);
++                }
++            }
++            1 => i -= 1,
++            _ => j -= 1,
++        }
++    }
++    let mut origins = vec![None; n_spoken_words];
++    let mut counts: Vec<Vec<(u32, usize)>> = vec![Vec::new(); n_spoken_words];
++    for (item, word) in spoken.iter().zip(&matched) {
++        if let Some(word) = word {
++            let slot = &mut counts[item.word as usize];
++            if let Some(pair) = slot.iter_mut().find(|pair| pair.0 == *word) {
++                pair.1 += 1;
++            } else {
++                slot.push((*word, 1));
++            }
++        }
++    }
++    let mut previous = None;
++    for (index, votes) in counts.iter().enumerate() {
++        let best = votes.iter().max_by_key(|pair| pair.1).map(|pair| pair.0).or(previous);
++        origins[index] = best;
++        if best.is_some() {
++            previous = best;
++        }
++    }
++    // A spoken word with no matched letter, such as "dollars" read out of "$2", keeps the
++    // previous word. Leading ones take the next word that did match.
++    let mut following = None;
++    for origin in origins.iter_mut().rev() {
++        if origin.is_none() {
++            *origin = following;
++        }
++        if origin.is_some() {
++            following = *origin;
++        }
++    }
++    (origins, end_i)
++}
++
++/// Byte offset in `chunk` for each byte of `prepared`, which is [`prepare_text_prompt`] of it.
++///
++/// The two differ by the case of the first letter and a closing mark `prepared` may gain.
++/// Bytes `prepared` added map to `None`.
++fn prepared_to_chunk(chunk: &str, prepared: &str) -> Vec<Option<usize>> {
++    let mut map = vec![None; prepared.len()];
++    let mut chunk_chars = chunk.char_indices().peekable();
++    let mut prepared_at = 0usize;
++    if let Some(&(chunk_byte, chunk_char)) = chunk_chars.peek() {
++        let upper: String = chunk_char.to_uppercase().collect();
++        let mut buf = [0u8; 4];
++        let as_written = chunk_char.encode_utf8(&mut buf).to_string();
++        let take = if prepared[prepared_at..].starts_with(&upper) {
++            Some(upper.len())
++        } else if prepared[prepared_at..].starts_with(&as_written) {
++            Some(as_written.len())
++        } else {
++            None
++        };
++        if let Some(take) = take {
++            map[prepared_at..prepared_at + take].fill(Some(chunk_byte));
++            prepared_at += take;
++            chunk_chars.next();
++        }
++    }
++    while prepared_at < prepared.len() {
++        let Some(&(chunk_byte, chunk_char)) = chunk_chars.peek() else { break };
++        let prepared_char = prepared[prepared_at..].chars().next().unwrap();
++        if prepared_char != chunk_char {
++            break;
++        }
++        let width = prepared_char.len_utf8();
++        map[prepared_at..prepared_at + width].fill(Some(chunk_byte));
++        prepared_at += width;
++        chunk_chars.next();
++    }
++    map
++}
++
++fn even_spans(n: usize, text: &str) -> Vec<(usize, usize)> {
++    let bytes = text.len();
++    (0..n)
++        .map(|i| {
++            let start = floor_boundary(text, bytes * i / n.max(1));
++            let end = floor_boundary(text, bytes * (i + 1) / n.max(1)).max(start);
++            (start, end)
++        })
++        .collect()
++}
++
++fn floor_boundary(text: &str, mut index: usize) -> usize {
++    if index > text.len() {
++        return text.len();
++    }
++    while index > 0 && !text.is_char_boundary(index) {
++        index -= 1;
++    }
++    index
++}
++
++fn word_index(words: &[(usize, usize)], byte: usize) -> Option<usize> {
++    let index = words.partition_point(|&(start, _)| start <= byte);
++    let index = index.checked_sub(1)?;
++    (byte < words[index].1).then_some(index)
++}
++
++fn whitespace_words(text: &str) -> Vec<(usize, usize)> {
++    let mut out = Vec::new();
++    let mut start = None;
++    for (index, ch) in text.char_indices() {
++        if ch.is_whitespace() {
++            if let Some(start) = start.take() {
++                out.push((start, index));
++            }
++        } else if start.is_none() {
++            start = Some(index);
++        }
++    }
++    if let Some(start) = start {
++        out.push((start, text.len()));
++    }
++    out
++}
++
++/// Whitespace words as [`OrigWord`]s, so [`content_of`] can name them. The char offsets are
++/// unused here; the word index is the position in this vec.
++fn spoken_spans(text: &str) -> Vec<OrigWord> {
++    whitespace_words(text)
++        .into_iter()
++        .enumerate()
++        .map(|(index, (start, end))| OrigWord {
++            word: text[start..end].to_string(),
++            start_byte: start,
++            end_byte: end,
++            start: index,
++            end: index + 1,
++        })
++        .collect()
++}
++
++fn fold_char(ch: char) -> Option<char> {
++    ch.to_lowercase().next().filter(|ch| ch.is_alphanumeric())
++}
++
++/// The words of `text` a caller would highlight: letter and number runs, with an internal
++/// hyphen, dot, underscore or apostrophe kept when a letter or number follows it.
++fn words_in(text: &str) -> Vec<OrigWord> {
++    let chars: Vec<(usize, char)> = text.char_indices().collect();
++    let mut out = Vec::new();
++    let mut index = 0;
++    while index < chars.len() {
++        if !chars[index].1.is_alphanumeric() {
++            index += 1;
++            continue;
++        }
++        let mut start_byte = chars[index].0;
++        index += 1;
++        while index < chars.len() {
++            if chars[index].1.is_alphanumeric() {
++                index += 1;
++                continue;
++            }
++            let internal = matches!(chars[index].1, '-' | '.' | '_' | '\'' | '\u{2019}');
++            if internal && chars.get(index + 1).is_some_and(|(_, ch)| ch.is_alphanumeric()) {
++                index += 1;
++                continue;
++            }
++            break;
++        }
++        let end_byte = chars.get(index).map(|(byte, _)| *byte).unwrap_or(text.len());
++        // A currency sign glued to the front is part of the word the caller wants highlighted.
++        if let Some((sym_at, sym)) = text[..start_byte].char_indices().next_back()
++            && matches!(sym, '$' | '£' | '€' | '¥' | '₹' | '₩' | '#')
++            && sym_at + sym.len_utf8() == start_byte
++        {
++            start_byte = sym_at;
++        }
++        let start = text[..start_byte].chars().count();
++        let word = text[start_byte..end_byte].to_string();
++        let end = start + word.chars().count();
++        out.push(OrigWord { word, start_byte, end_byte, start, end });
++    }
++    out
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::preprocess::{Lang, Normalize};
++
++    fn row(weights: &[f32]) -> Vec<f32> {
++        weights.to_vec()
++    }
++
++    #[test]
++    fn the_token_walk_advances_only_when_the_next_token_wins() {
++        assert_eq!(step_token(0, &[]), 0);
++        assert_eq!(step_token(0, &[0.9, 0.1, 0.0]), 0);
++        assert_eq!(step_token(0, &[0.4, 0.6, 0.0]), 1);
++        // The peak is two tokens ahead. The walk still moves one token at a time.
++        assert_eq!(step_token(0, &[0.1, 0.2, 0.7]), 1);
++        assert_eq!(step_token(1, &[0.1, 0.2, 0.7]), 2);
++        assert_eq!(step_token(2, &[0.0, 0.0, 1.0]), 2);
++        // A light punctuation piece between two words must not pin the walk to the first.
++        assert_eq!(step_token(0, &[0.4, 0.05, 0.55]), 1);
++    }
++
++    #[test]
++    fn a_clock_times_words_from_the_rows_and_closes_the_chunk() {
++        let words = ["one", "two", "three"]
++            .into_iter()
++            .enumerate()
++            .map(|(i, word)| OrigWord {
++                word: word.to_string(),
++                start_byte: 0,
++                end_byte: 0,
++                start: i * 4,
++                end: i * 4 + word.len(),
++            })
++            .collect();
++        let mut clock = WordClock {
++            words,
++            token_words: vec![vec![Some(0), Some(1), Some(2), None]],
++            chunk: 0,
++            token_word: Vec::new(),
++            frame: 0,
++            frame_rate: 12.5,
++            prev_token: 0,
++            open: None,
++            cursor: 0,
++        };
++        clock.begin_chunk();
++        // Stay on "one", step to "two", step to "three", then the added period.
++        let mut seen = Vec::new();
++        seen.extend(clock.push(&row(&[0.8, 0.2, 0.0, 0.0])));
++        seen.extend(clock.push(&row(&[0.7, 0.3, 0.0, 0.0])));
++        seen.extend(clock.push(&row(&[0.2, 0.8, 0.0, 0.0])));
++        seen.extend(clock.push(&row(&[0.0, 0.2, 0.8, 0.0])));
++        seen.extend(clock.push(&row(&[0.0, 0.0, 0.4, 0.6])));
++        assert!(seen.iter().all(|word| word.word != "three"), "the last word stays open: {seen:?}");
++        seen.extend(clock.end_chunk());
++        let timed: Vec<_> =
++            seen.iter().map(|word| (word.word.as_str(), word.from, word.to)).collect();
++        assert_eq!(timed, [("one", 0.0, 0.16), ("two", 0.16, 0.24), ("three", 0.24, 0.4)]);
++    }
++
++    #[test]
++    fn words_keep_internal_hyphens_and_apostrophes_and_their_offsets() {
++        let text = "Task activity, the test-run and the composer's question.";
++        let words = words_in(text);
++        let got: Vec<_> = words.iter().map(|word| word.word.as_str()).collect();
++        assert_eq!(
++            got,
++            ["Task", "activity", "the", "test-run", "and", "the", "composer's", "question"]
++        );
++        for word in &words {
++            assert_eq!(&text[word.start_byte..word.end_byte], word.word);
++            let slice: String = text.chars().skip(word.start).take(word.end - word.start).collect();
++            assert_eq!(slice, word.word);
++        }
++    }
++
++    struct Words;
++
++    impl Tokenizer for Words {
++        fn encode(&self, text: &str) -> xn::Result<Vec<u32>> {
++            Ok(self.encode_spans(text)?.into_iter().map(|(id, _, _)| id).collect())
++        }
++
++        fn decode(&self, ids: &[u32]) -> xn::Result<String> {
++            Ok(ids.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(" "))
++        }
++
++        fn encode_spans(&self, text: &str) -> xn::Result<Vec<(u32, usize, usize)>> {
++            Ok(whitespace_words(text)
++                .into_iter()
++                .enumerate()
++                .map(|(index, (start, end))| ((index + 1) as u32, start, end))
++                .collect())
++        }
++    }
++
++    fn chunk_of(text: &str, normalize: Normalize) -> Chunk {
++        // The chunk is the normalized text, which is what a one-sentence request becomes
++        // before `prepare_text_prompt`. Built directly so the test tokenizer does not have
++        // to round-trip through `split_into_best_sentences`, whose decode is the model's.
++        Chunk::new(normalize.apply(text).into_owned(), &Words, 12.5).unwrap()
++    }
++
++    #[test]
++    fn the_example_sentence_maps_every_word_back_onto_itself() {
++        let text = "Task activity, the workflow graph, tabs, test-run controls and the composer's question then mixed the two records up.";
++        let normalize = Normalize::for_lang(Lang::En);
++        let chunks = vec![chunk_of(text, normalize)];
++        let map = map_utterance(text, &chunks, &Words).unwrap();
++        let words: Vec<_> = map.words().collect();
++        assert_eq!(
++            words,
++            [
++                "Task",
++                "activity",
++                "the",
++                "workflow",
++                "graph",
++                "tabs",
++                "test-run",
++                "controls",
++                "and",
++                "the",
++                "composer's",
++                "question",
++                "then",
++                "mixed",
++                "the",
++                "two",
++                "records",
++                "up"
++            ]
++        );
++        // Every token that is a word of the chunk resolves to one of those words.
++        assert!(map.token_words.iter().flatten().any(Option::is_some));
++        let mut clock = map.clock(12.5);
++        let mut timings = Vec::new();
++        for chunk in &map.token_words {
++            clock.begin_chunk();
++            // One frame per token, each row peaked on the next token, so the walk visits all.
++            for index in 0..chunk.len() {
++                let mut weights = vec![0.0; chunk.len()];
++                weights[index] = 1.0;
++                if index > 0 {
++                    weights[index - 1] = 0.1;
++                }
++                timings.extend(clock.push(&weights));
++            }
++            timings.extend(clock.end_chunk());
++        }
++        let spoken: Vec<_> = timings.iter().map(|word| word.word.as_str()).collect();
++        assert_eq!(spoken, words);
++        assert!(timings.windows(2).all(|pair| pair[0].to <= pair[1].from));
++        assert!(timings.iter().all(|word| word.to >= word.from));
++        assert_eq!(timings[0].start, 0);
++        assert_eq!(timings[0].word, "Task");
++    }
++
++    #[test]
++    fn a_rewrite_that_grows_a_word_still_points_at_the_original() {
++        let text = "It costs $2 today.";
++        let normalize = Normalize::for_lang(Lang::En);
++        let normalized = normalize.apply(text);
++        assert!(
++            normalized.split_whitespace().count() > text.split_whitespace().count(),
++            "{normalized}"
++        );
++        let chunks = vec![chunk_of(text, normalize)];
++        let map = map_utterance(text, &chunks, &Words).unwrap();
++        let words: Vec<_> = map.words().collect();
++        assert_eq!(words, ["It", "costs", "$2", "today"]);
++        let amount = map.words.iter().find(|word| word.word == "$2").unwrap();
++        assert_eq!(&text[amount.start_byte..amount.end_byte], "$2");
++        let mut clock = map.clock(12.5);
++        clock.begin_chunk();
++        let n = map.token_words[0].len();
++        let mut timings = Vec::new();
++        for index in 0..n {
++            let mut weights = vec![0.0; n];
++            weights[index] = 1.0;
++            timings.extend(clock.push(&weights));
++        }
++        timings.extend(clock.end_chunk());
++        // The spoken expansion ("2 dollars") highlights the original "2", not a new word.
++        assert!(timings.iter().any(|word| word.word == "$2"));
++        assert!(timings.iter().all(|word| words.contains(&word.word.as_str())));
++    }
++}
+diff --git a/ptts/src/flow_lm.rs b/ptts/src/flow_lm.rs
+index 8442787..9ef362e 100644
+--- a/ptts/src/flow_lm.rs
++++ b/ptts/src/flow_lm.rs
+@@ -293,6 +293,10 @@ impl<Q: BackendQ> FlowLM<Q> {
+     }
+ 
+     /// Run the backbone: concat text_embeddings + input, run transformer, strip prefix.
++    ///
++    /// `span`, when set on a single-frame step, also returns that frame's text attention.
++    /// `None` calls the transformer's ordinary forward, which does not compute it.
++    #[allow(clippy::type_complexity)]
+     fn backbone(
+         &self,
+         input: &Tensor<Q::T, Q::B>,
+@@ -300,27 +304,32 @@ impl<Q: BackendQ> FlowLM<Q> {
+         seq_len: usize,
+         state: &mut FlowLMState<Q>,
+         step: Option<&DeviceStep<Q::T, Q::B>>,
+-    ) -> Result<Tensor<Q::T, Q::B>> {
++        span: Option<crate::transformer::TextSpan>,
++    ) -> Result<(Tensor<Q::T, Q::B>, Option<Tensor<Q::T, Q::B>>)> {
+         let input = match state.conditions.as_ref().or(self.condition_providers.as_ref()) {
+             Some(ns) => input.broadcast_add(ns)?,
+             None => input.clone(),
+         };
+         let input = Tensor::cat(&[text_embeddings, &input], 1)?;
+-        let out = match step {
+-            Some(step) => {
+-                self.transformer.forward_step(&input, &mut state.transformer_state, step)?
+-            }
+-            None => self.transformer.forward(&input, &mut state.transformer_state)?,
++        let (out, row) = match step {
++            Some(step) => (
++                self.transformer.forward_step(&input, &mut state.transformer_state, step)?,
++                None,
++            ),
++            None => self.transformer.forward_span(
++                &input, &mut state.transformer_state, span.filter(|_| seq_len == 1),
++            )?,
+         };
+         let out = out.layer_norm(&self.out_norm_weight, &self.out_norm_bias, 1e-5)?;
+         // Remove prefix, keep only last seq_len positions
+         let total = out.dim(1usize)?;
+         let start = total - seq_len;
+         let out = out.narrow(1, start..total)?.contiguous()?;
+-        match &self.z_proj {
+-            Some(z_proj) => z_proj.forward(&out),
+-            None => Ok(out),
+-        }
++        let out = match &self.z_proj {
++            Some(z_proj) => z_proj.forward(&out)?,
++            None => out,
++        };
++        Ok((out, row))
+     }
+ 
+     /// The first step's input, `[batch, 1, ldim]`.
+@@ -400,7 +409,7 @@ impl<Q: BackendQ> FlowLM<Q> {
+     ) -> Result<(Tensor<Q::T, Q::B>, Tensor<Q::T, Q::B>)> {
+         let (b, s, _) = latent.dims3()?;
+         let input = self.input_linear.forward(latent)?;
+-        let t_out = self.backbone(&input, text_embeddings, s, state, Some(step))?;
++        let (t_out, _) = self.backbone(&input, text_embeddings, s, state, Some(step), None)?;
+         let t_len = t_out.dim(1usize)?;
+         let t_out = t_out.narrow(1, t_len - 1..t_len)?.contiguous()?.reshape((b, self.dim))?;
+         self.sample_from_noise(&t_out, noise, lsd_decode_steps)
+@@ -420,15 +429,56 @@ impl<Q: BackendQ> FlowLM<Q> {
+         lsd_decode_steps: usize,
+         rng: &mut impl Rng,
+     ) -> Result<(Tensor<Q::T, Q::B>, Tensor<Q::T, Q::B>)> {
++        let (latent, eos, _) =
++            self.sample_parts(input, text_embeddings, state, lsd_decode_steps, rng, None)?;
++        Ok((latent, eos))
++    }
++
++    /// As [`Self::sample_next_latent_parts`], also returning the frame's text-attention row.
++    ///
++    /// The row is `span.len` long and stays on the device, so a caller can read it back
++    /// together with the audio. The ordinary step does not call this.
++    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
++    pub fn sample_next_latent_aligned(
++        &self,
++        input: StepInput<'_, Q>,
++        text_embeddings: &Tensor<Q::T, Q::B>,
++        state: &mut FlowLMState<Q>,
++        lsd_decode_steps: usize,
++        rng: &mut impl Rng,
++        span: crate::transformer::TextSpan,
++    ) -> Result<(Tensor<Q::T, Q::B>, Tensor<Q::T, Q::B>, Tensor<Q::T, Q::B>)> {
++        let (latent, eos, row) =
++            self.sample_parts(input, text_embeddings, state, lsd_decode_steps, rng, Some(span))?;
++        let row = row.ok_or_else(|| {
++            xn::Error::msg(format!(
++                "layer {} produced no text attention; this model has no such flow-LM layer",
++                span.layer
++            ))
++        })?;
++        Ok((latent, eos, row))
++    }
++
++    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
++    fn sample_parts(
++        &self,
++        input: StepInput<'_, Q>,
++        text_embeddings: &Tensor<Q::T, Q::B>,
++        state: &mut FlowLMState<Q>,
++        lsd_decode_steps: usize,
++        rng: &mut impl Rng,
++        span: Option<crate::transformer::TextSpan>,
++    ) -> Result<(Tensor<Q::T, Q::B>, Tensor<Q::T, Q::B>, Option<Tensor<Q::T, Q::B>>)> {
+         let sequence = self.step_embedding(input)?;
+         let (b, s, _) = sequence.dims3()?;
+ 
+         let input = self.input_linear.forward(&sequence)?;
+-        let t_out = self.backbone(&input, text_embeddings, s, state, None)?;
++        let (t_out, row) = self.backbone(&input, text_embeddings, s, state, None, span)?;
+         let t_len = t_out.dim(1usize)?;
+         let t_out = t_out.narrow(1, t_len - 1..t_len)?.contiguous()?.reshape((b, self.dim))?;
+ 
+-        self.sample_from(&t_out, b, lsd_decode_steps, rng)
++        let (latent, eos) = self.sample_from(&t_out, b, lsd_decode_steps, rng)?;
++        Ok((latent, eos, row))
+     }
+ 
+     /// Threshold an eos logit already on the host. Only row 0 decides; an empty
+@@ -455,10 +505,10 @@ impl<Q: BackendQ> FlowLM<Q> {
+         let (b, s, _) = sequence.dims3()?;
+ 
+         let x = self.input_linear.forward(&sequence)?;
+-        let t_out = self.backbone(&x, text_embeddings, s, state, None)?;
++        let (t_out, _) = self.backbone(&x, text_embeddings, s, state, None, None)?;
+         let t_len = t_out.dim(1usize)?;
+         let t_out = t_out.narrow(1, t_len - 1..t_len)?.contiguous()?.reshape((b, self.dim))?;
+-        let null_out = self.backbone(&x, text_embeddings, s, null_state, None)?;
++        let (null_out, _) = self.backbone(&x, text_embeddings, s, null_state, None, None)?;
+         let null_out =
+             null_out.narrow(1, t_len - 1..t_len)?.contiguous()?.reshape((b, self.dim))?;
+         let t_out = t_out.sub(&null_out)?.scale(Q::T::from_f32(cfg_coef))?.add(&null_out)?;
+@@ -466,6 +516,43 @@ impl<Q: BackendQ> FlowLM<Q> {
+         let (latent, eos_logit) = self.sample_from(&t_out, b, lsd_decode_steps, rng)?;
+         Ok((latent, Self::eos_from_logit(&eos_logit.to_vec()?, eos_threshold)))
+     }
++
++    /// As [`Self::sample_next_latent_cfg`], also returning the conditional branch's text
++    /// attention. The null branch is not read: it was not conditioned on the text.
++    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
++    pub fn sample_next_latent_cfg_aligned(
++        &self,
++        input: StepInput<'_, Q>,
++        text_embeddings: &Tensor<Q::T, Q::B>,
++        state: &mut FlowLMState<Q>,
++        null_state: &mut FlowLMState<Q>,
++        cfg_coef: f32,
++        lsd_decode_steps: usize,
++        rng: &mut impl Rng,
++        eos_threshold: f32,
++        span: crate::transformer::TextSpan,
++    ) -> Result<(Tensor<Q::T, Q::B>, bool, Tensor<Q::T, Q::B>)> {
++        let sequence = self.step_embedding(input)?;
++        let (b, s, _) = sequence.dims3()?;
++
++        let x = self.input_linear.forward(&sequence)?;
++        let (t_out, row) = self.backbone(&x, text_embeddings, s, state, None, Some(span))?;
++        let t_len = t_out.dim(1usize)?;
++        let t_out = t_out.narrow(1, t_len - 1..t_len)?.contiguous()?.reshape((b, self.dim))?;
++        let (null_out, _) = self.backbone(&x, text_embeddings, s, null_state, None, None)?;
++        let null_out =
++            null_out.narrow(1, t_len - 1..t_len)?.contiguous()?.reshape((b, self.dim))?;
++        let t_out = t_out.sub(&null_out)?.scale(Q::T::from_f32(cfg_coef))?.add(&null_out)?;
++
++        let (latent, eos_logit) = self.sample_from(&t_out, b, lsd_decode_steps, rng)?;
++        let row = row.ok_or_else(|| {
++            xn::Error::msg(format!(
++                "layer {} produced no text attention; this model has no such flow-LM layer",
++                span.layer
++            ))
++        })?;
++        Ok((latent, Self::eos_from_logit(&eos_logit.to_vec()?, eos_threshold), row))
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/ptts/src/lib.rs b/ptts/src/lib.rs
+index c8b9774..fc1709c 100644
+--- a/ptts/src/lib.rs
++++ b/ptts/src/lib.rs
+@@ -38,6 +38,7 @@
+ //! | [`loader`] | Reading weights and voice files, and the checkpoint key mapping. |
+ //! | [`error`] | [`Error`], what those two return. |
+ //! | [`plan`] | Frame and KV budgets, the end-of-speech policy. |
++//! | [`align`] | Optional word timings, from the flow LM's text attention. |
+ //! | [`preprocess`] | Per-language text normalization, applied before tokenizing. |
+ //! | [`tok`] | The Hugging Face tokenizer, behind the `hf` feature. |
+ //! | [`audio`] | Decoding and resampling audio files for voice cloning, behind `audio`. |
+@@ -75,6 +76,7 @@
+ 
+ #![cfg_attr(docsrs, feature(doc_cfg))]
+ 
++pub mod align;
+ #[cfg(feature = "audio")]
+ pub mod audio;
+ #[cfg(not(target_arch = "wasm32"))]
+@@ -122,6 +124,15 @@ pub use error::{Error, Result};
+ pub trait Tokenizer {
+     fn encode(&self, text: &str) -> xn::Result<Vec<u32>>;
+     fn decode(&self, tokens: &[u32]) -> xn::Result<String>;
++
++    /// Encode `text`, and where each token sits in it.
++    ///
++    /// Offsets are byte offsets into `text`. The default reports every token at `(0, 0)`,
++    /// which [`align`] treats as unknown and spaces the tokens across the words instead.
++    /// A tokenizer that knows its alignment, [`tok::Tok`], reports the real spans.
++    fn encode_spans(&self, text: &str) -> xn::Result<Vec<(u32, usize, usize)>> {
++        Ok(self.encode(text)?.into_iter().map(|id| (id, 0, 0)).collect())
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/ptts/src/synth.rs b/ptts/src/synth.rs
+index 7160ad9..2b68a68 100644
+--- a/ptts/src/synth.rs
++++ b/ptts/src/synth.rs
+@@ -57,6 +57,7 @@
+ //! Driving the loop by hand, from an event loop with no threads to spawn, as
+ //! `ptts-wasm` does, is what [`crate::tts_model::TTSModel`]'s primitives are for.
+ 
++pub use crate::align::WordTiming;
+ use crate::comp::{AudioModule, Chain, ModuleConfig};
+ use crate::conditioners::Conditioners;
+ use crate::flow_lm::{NormalRng, StepInput};
+@@ -240,6 +241,10 @@ pub struct SpeechOptions {
+     pub max_tokens_per_chunk: Option<usize>,
+     /// Audio modules run over the PCM, in order, before it is handed out.
+     pub post_process: Option<Vec<ModuleConfig>>,
++    /// Report [`WordTiming`]s for the text. Nothing is computed when this is false.
++    pub timings: bool,
++    /// Original text when the caller normalized the utterance before synthesis.
++    pub timing_source: Option<String>,
+ }
+ 
+ impl SpeechOptions {
+@@ -272,6 +277,15 @@ impl SpeechOptions {
+         self.post_process = Some(modules.into_iter().collect());
+         self
+     }
++
++    /// Report when each word of the text is spoken. See [`SpeechStream::word_timings`].
++    ///
++    /// Off unless asked: the flow LM then does not read its text attention, and a request
++    /// costs what it costs today.
++    pub fn timings(mut self, timings: bool) -> Self {
++        self.timings = timings;
++        self
++    }
+ }
+ 
+ /// Defaults applied to every request unless overridden per call.
+@@ -283,6 +297,7 @@ struct Defaults {
+     cfg_coef: Option<f32>,
+     max_tokens_per_chunk: usize,
+     post_process: Vec<ModuleConfig>,
++    timings: bool,
+ }
+ 
+ /// Merge per-request overrides onto the settings a [`SynthBuilder`] was given.
+@@ -314,6 +329,7 @@ fn resolve(defaults: &Defaults, opts: &SpeechOptions) -> Result<Defaults> {
+         },
+         max_tokens_per_chunk: opts.max_tokens_per_chunk.unwrap_or(defaults.max_tokens_per_chunk),
+         post_process: opts.post_process.clone().unwrap_or_else(|| defaults.post_process.clone()),
++        timings: opts.timings,
+     })
+ }
+ 
+@@ -421,6 +437,7 @@ impl<Q: BackendQ> SynthOf<Q> {
+             seq_budget,
+             normalize: self.normalize,
+             post_process: settings.post_process.clone(),
++            timings: settings.timings,
+             inline_decode: self.inline_decode,
+             graphs: Arc::clone(&self.graphs),
+         })
+@@ -810,9 +827,11 @@ impl<Q: BackendQ> SynthApi for SynthOf<Q> {
+             Some((_, voice)) => voice.emb.dim(1usize)?,
+             None => 0,
+         };
+-        let text = chunks.iter().map(|c| c.tokens.len() + c.frame_budget).max().unwrap_or(0);
+-        let seq_budget = text + prompt.max(plan::PROMPT_SEQ_HEADROOM);
+-        self.session_at(&settings, seq_budget)?.stream_chunks(chunks, rng)
++        let longest = chunks.iter().map(|c| c.tokens.len() + c.frame_budget).max().unwrap_or(0);
++        let seq_budget = longest + prompt.max(plan::PROMPT_SEQ_HEADROOM);
++        self.session_at(&settings, seq_budget)?.stream_chunks(
++            opts.timing_source.as_deref().unwrap_or(text), chunks, rng, settings.timings,
++        )
+     }
+ 
+     fn quant(&self) -> Quant {
+@@ -898,6 +917,8 @@ struct SessionOf<Q: BackendQ> {
+     prompt_len: usize,
+     /// Audio modules run over every generation's PCM, fresh for each one.
+     post_process: Vec<ModuleConfig>,
++    /// Whether generations from this session report word timings.
++    timings: bool,
+     /// Set while a generation is running. See the note on this type.
+     in_flight: Arc<std::sync::atomic::AtomicBool>,
+     /// See [`SynthOf::inline_decode`].
+@@ -928,7 +949,7 @@ impl<Q: BackendQ> SessionOf<Q> {
+             self.normalize,
+             fit_to,
+         )?;
+-        self.stream_chunks(chunks, rng)
++        self.stream_chunks(text, chunks, rng, self.timings)
+     }
+ 
+     /// Start the two worker threads for an already-planned set of chunks.
+@@ -937,8 +958,10 @@ impl<Q: BackendQ> SessionOf<Q> {
+     /// reaches it through an ephemeral session.
+     fn stream_chunks(
+         &self,
++        text: &str,
+         chunks: Vec<Chunk>,
+         rng: Box<dyn crate::flow_lm::Rng + Send>,
++        time_words: bool,
+     ) -> Result<SpeechStream> {
+         // `Chunk::seq_budget` reserves PROMPT_SEQ_HEADROOM for a voice prompt whose
+         // real length this session knows, so it over-states what is needed for
+@@ -977,7 +1000,14 @@ impl<Q: BackendQ> SessionOf<Q> {
+         let mimi_init = self.model.init_mimi_state(1)?;
+         let mut post = Chain::from_modules(self.sample_rate(), &self.post_process);
+ 
+-        let (pcm_tx, pcm_rx) = std::sync::mpsc::sync_channel::<Result<Vec<f32>>>(PCM_QUEUE);
++        let clock = if time_words && self.inline_decode {
++            self.model.flow_lm.conditioner.tokenizer.as_deref()
++                .and_then(|tokenizer| crate::align::map_utterance(text, &chunks, tokenizer).ok())
++                .map(|mapping| mapping.clock(self.frame_rate))
++        } else {
++            None
++        };
++        let (pcm_tx, pcm_rx) = std::sync::mpsc::sync_channel::<Result<AudioMsg>>(PCM_QUEUE);
+ 
+         let workers = if self.inline_decode {
+             // One shared command queue (Metal): a second thread has no second execution
+@@ -989,7 +1019,7 @@ impl<Q: BackendQ> SessionOf<Q> {
+                 let _in_flight = in_flight;
+                 let result = with_step_graph(&graphs, &base_state, &cfg_base, |graph| {
+                     let (base, cfg) = (&base_state, &cfg_base);
+-                    run_inline(&model, graph, chunks, base, cfg, rng, mimi_init, &pcm_tx, post)
++                    run_inline(&model, graph, chunks, base, cfg, rng, mimi_init, &pcm_tx, post, clock)
+                 });
+                 if let Err(e) = result {
+                     let _ = pcm_tx.send(Err(e));
+@@ -1075,7 +1105,7 @@ impl<Q: BackendQ> SessionOf<Q> {
+                         })
+                         .map_err(Error::from);
+                     let failed = pcm.is_err();
+-                    if decode_tx.send(pcm).is_err() || failed {
++                    if decode_tx.send(pcm.map(AudioMsg::Pcm)).is_err() || failed {
+                         return;
+                     }
+                     if let Some(first_tx) = first_tx.take() {
+@@ -1090,7 +1120,7 @@ impl<Q: BackendQ> SessionOf<Q> {
+                     let mut tail = vec![0.0; latency];
+                     post.process(&mut tail);
+                     tail.drain(..skip);
+-                    let _ = decode_tx.send(Ok(tail));
++                    let _ = decode_tx.send(Ok(AudioMsg::Pcm(tail)));
+                 }
+             });
+ 
+@@ -1116,6 +1146,7 @@ impl<Q: BackendQ> SessionOf<Q> {
+             rx: Some(pcm_rx),
+             sample_rate: self.sample_rate(),
+             failed: false,
++            words: Vec::new(),
+             workers: Some(workers),
+         })
+     }
+@@ -1175,7 +1206,8 @@ impl<Q: BackendQ> SessionApi for SessionOf<Q> {
+         }
+         let frame_budget = plan::frame_budget(tokens.len(), self.frame_rate);
+         let chunk = Chunk { text: String::new(), tokens, frames_after_eos, frame_budget };
+-        self.stream_chunks(vec![chunk], rng)
++        // Tokens arrived already cut, with no source text to point a timing at.
++        self.stream_chunks("", vec![chunk], rng, false)
+     }
+ }
+ 
+@@ -1214,6 +1246,20 @@ const PCM_QUEUE: usize = 4;
+ const LATENT_QUEUE: usize = 16;
+ const DECODE_BATCH: usize = LATENT_QUEUE;
+ 
++/// What a generation sends its caller: audio, or words whose time was just fixed.
++enum AudioMsg {
++    Pcm(Vec<f32>),
++    Words(Vec<WordTiming>),
++}
++
++fn send_words(tx: &std::sync::mpsc::SyncSender<Result<AudioMsg>>, words: Vec<WordTiming>) -> bool {
++    words.is_empty() || tx.send(Ok(AudioMsg::Words(words))).is_ok()
++}
++
++fn row_f32<T: xn::WithDTypeF, B: xn::Backend>(row: &Tensor<T, B>) -> xn::Result<Vec<f32>> {
++    Ok(row.to_vec()?.into_iter().map(|value| value.to_f32()).collect())
++}
++
+ /// Messages from the flow-LM thread to the decoder thread.
+ enum Frame<Q: BackendQ> {
+     Latent(MimiLatent<Q>),
+@@ -1257,7 +1303,8 @@ impl<'a, Q: BackendQ> Flow<'a, Q> {
+         model: &TTSModel<Q>,
+         prev: Option<&Tensor<Q::T, Q::B>>,
+         rng: &mut Box<dyn crate::flow_lm::Rng + Send>,
+-    ) -> Result<(Tensor<Q::T, Q::B>, FrameEos<Q>)> {
++        span: Option<crate::transformer::TextSpan>,
++    ) -> Result<(Tensor<Q::T, Q::B>, FrameEos<Q>, Option<Tensor<Q::T, Q::B>>)> {
+         let input = || match prev {
+             None => StepInput::Bos { batch: 1 },
+             Some(t) => StepInput::Latent(t),
+@@ -1265,16 +1312,27 @@ impl<'a, Q: BackendQ> Flow<'a, Q> {
+         Ok(match self {
+             Self::Graph(graph) => {
+                 let (next, logit) = graph.step(model, prev, rng)?;
+-                (next, FrameEos::Logit(logit))
++                (next, FrameEos::Logit(logit), None)
++            }
++            Self::Own(state, Some((coef, null_state))) if span.is_some() => {
++                let (next, is_eos, row) = model.generate_step_cfg_aligned(
++                    state, null_state, *coef, input(), rng, span.unwrap(),
++                )?;
++                (next, FrameEos::Known(is_eos), Some(row))
++            }
++            Self::Own(state, None) if span.is_some() => {
++                let (next, logit, row) =
++                    model.generate_step_aligned(state, input(), rng, span.unwrap())?;
++                (next, FrameEos::Logit(logit), Some(row))
+             }
+             Self::Own(state, Some((coef, null_state))) => {
+                 let (next, is_eos) =
+                     model.generate_step_cfg(state, null_state, *coef, input(), rng)?;
+-                (next, FrameEos::Known(is_eos))
++                (next, FrameEos::Known(is_eos), None)
+             }
+             Self::Own(state, None) => {
+                 let (next, logit) = model.generate_step_parts(state, input(), rng)?;
+-                (next, FrameEos::Logit(logit))
++                (next, FrameEos::Logit(logit), None)
+             }
+         })
+     }
+@@ -1335,7 +1393,7 @@ fn run_backbone<Q: BackendQ>(
+         let mut eos = EosPolicy::new(chunk.frames_after_eos);
+ 
+         for _ in 0..chunk.frame_budget {
+-            let (next, frame_eos) = flow.step(model, prev.as_ref(), &mut rng)?;
++            let (next, frame_eos, _) = flow.step(model, prev.as_ref(), &mut rng, None)?;
+             let is_eos = frame_eos.resolve(model)?;
+             // A closed channel means the consumer went away; stop quietly and
+             // let the decoder thread report any error of its own.
+@@ -1373,8 +1431,9 @@ fn run_inline<Q: BackendQ>(
+     cfg_base: &Option<(f32, TTSState<Q>)>,
+     mut rng: Box<dyn crate::flow_lm::Rng + Send>,
+     mimi_init: crate::mimi::MimiDecoderState<f32, Q::B>,
+-    pcm_tx: &std::sync::mpsc::SyncSender<Result<Vec<f32>>>,
++    pcm_tx: &std::sync::mpsc::SyncSender<Result<AudioMsg>>,
+     mut post: Chain,
++    mut clock: Option<crate::align::WordClock>,
+ ) -> Result<()> {
+     let mut mimi_state = mimi_init.clone();
+     // The post-processing chain delays its output: its first `skip` samples are the zeros it
+@@ -1383,11 +1442,23 @@ fn run_inline<Q: BackendQ>(
+     for chunk in chunks.iter() {
+         let mut flow =
+             Flow::start(model, base_state, cfg_base, graph.as_deref_mut(), &chunk.tokens)?;
++        let span = match (clock.as_mut(), &flow) {
++            (Some(clock), Flow::Own(state, _)) => {
++                clock.begin_chunk();
++                Some(model.text_span(state, chunk.tokens.len()))
++            }
++            _ => None,
++        };
+         let mut prev: Option<Tensor<Q::T, Q::B>> = None;
+         let mut eos = EosPolicy::new(chunk.frames_after_eos);
+ 
+         for _ in 0..chunk.frame_budget {
+-            let (next, frame_eos) = flow.step(model, prev.as_ref(), &mut rng)?;
++            let (next, frame_eos, row) = flow.step(model, prev.as_ref(), &mut rng, span)?;
++            if let (Some(clock), Some(row)) = (clock.as_mut(), row.as_ref()) {
++                if !send_words(pcm_tx, clock.push_starts(&row_f32(row)?)) {
++                    return Ok(());
++                }
++            }
+             let pcm = model
+                 .decode_latent(&next, &mut mimi_state)
+                 .and_then(|audio| audio.narrow(0, ..1)?.contiguous()?.to_vec())
+@@ -1402,7 +1473,7 @@ fn run_inline<Q: BackendQ>(
+             let failed = pcm.is_err();
+             // A closed channel means the consumer went away; stop quietly and let the caller
+             // report any error of its own.
+-            if pcm_tx.send(pcm).is_err() || failed {
++            if pcm_tx.send(pcm.map(AudioMsg::Pcm)).is_err() || failed {
+                 return Ok(());
+             }
+             // Without guidance the eos logit is read back after the frame's audio, so the frame
+@@ -1419,7 +1490,7 @@ fn run_inline<Q: BackendQ>(
+         let mut tail = vec![0.0; latency];
+         post.process(&mut tail);
+         tail.drain(..skip);
+-        let _ = pcm_tx.send(Ok(tail));
++        let _ = pcm_tx.send(Ok(AudioMsg::Pcm(tail)));
+     }
+     Ok(())
+ }
+@@ -1439,9 +1510,12 @@ pub struct SpeechStream {
+     /// `Option` so [`Drop`] can release it before joining: closing this receiver
+     /// wakes a decoder blocked on output, which closes the latent receiver
+     /// and wakes the backbone in turn.
+-    rx: Option<std::sync::mpsc::Receiver<Result<Vec<f32>>>>,
++    rx: Option<std::sync::mpsc::Receiver<Result<AudioMsg>>>,
+     sample_rate: u32,
+     failed: bool,
++    /// Words reported so far. Filled as the iterator receives them, which is as the frames
++    /// that fixed their end time arrive. Empty when timings were not requested.
++    words: Vec<WordTiming>,
+     /// The generation thread(s), joined once the channel closes so that a panic in any of them
+     /// surfaces as an error rather than as truncated audio. Two threads (flow LM and Mimi
+     /// decoder) on the CPU, one thread doing both inline on devices with a single shared
+@@ -1454,6 +1528,15 @@ impl SpeechStream {
+         self.sample_rate
+     }
+ 
++    /// Words of the request whose time is known so far, in order.
++    ///
++    /// Empty until a frame arrives, and until the iterator has been pulled that far. After
++    /// the iterator ends, this is every word. Empty for the whole stream when timings were
++    /// not requested: nothing was computed.
++    pub fn word_timings(&self) -> &[WordTiming] {
++        &self.words
++    }
++
+     fn join_workers(&mut self) -> bool {
+         let mut died = false;
+         if let Some(workers) = self.workers.take() {
+@@ -1492,7 +1575,11 @@ impl Iterator for SpeechStream {
+                 self.join_workers();
+                 Some(Err(e))
+             }
+-            Ok(ok) => Some(ok),
++            Ok(Ok(AudioMsg::Words(words))) => {
++                self.words.extend(words);
++                self.next()
++            }
++            Ok(Ok(AudioMsg::Pcm(pcm))) => Some(Ok(pcm)),
+             // Every sender dropped: generation finished, or a worker died.
+             Err(_) => {
+                 self.failed = true;
+@@ -1879,6 +1966,7 @@ impl SynthBuilder {
+                 cfg_coef: self.cfg_coef,
+                 max_tokens_per_chunk: self.max_tokens_per_chunk,
+                 post_process: self.post_process.clone(),
++                timings: false,
+             },
+             normalize: self.normalize,
+             conditioners,
+@@ -2317,6 +2405,7 @@ mod tests {
+             cfg_coef: None,
+             max_tokens_per_chunk: 50,
+             post_process: vec![],
++            timings: false,
+         }
+     }
+ 
+@@ -2419,7 +2508,7 @@ mod tests {
+         });
+         let decoder = std::thread::spawn(move || {
+             while latent_rx.recv().is_ok() {
+-                if pcm_tx.send(Ok(vec![0.1])).is_err() {
++                if pcm_tx.send(Ok(AudioMsg::Pcm(vec![0.1]))).is_err() {
+                     return;
+                 }
+             }
+@@ -2429,6 +2518,7 @@ mod tests {
+             rx: Some(pcm_rx),
+             sample_rate: 24000,
+             failed: false,
++            words: Vec::new(),
+             workers: Some(vec![backbone, decoder]),
+         };
+         let (done_tx, done_rx) = mpsc::sync_channel(1);
+@@ -2448,7 +2538,7 @@ mod tests {
+         let worker_stopped = stopped.clone();
+         let worker = std::thread::spawn(move || {
+             tx.send(Err(Error::invalid_argument("failed"))).unwrap();
+-            while tx.send(Ok(vec![0.1])).is_ok() {}
++            while tx.send(Ok(AudioMsg::Pcm(vec![0.1]))).is_ok() {}
+             worker_stopped.store(true, Ordering::Release);
+         });
+         let other = std::thread::spawn(|| {});
+@@ -2456,6 +2546,7 @@ mod tests {
+             rx: Some(rx),
+             sample_rate: 24000,
+             failed: false,
++            words: Vec::new(),
+             workers: Some(vec![worker, other]),
+         };
+         assert!(stream.next().unwrap().is_err());
+diff --git a/ptts/src/tok.rs b/ptts/src/tok.rs
+index e8f79b1..f1e278a 100644
+--- a/ptts/src/tok.rs
++++ b/ptts/src/tok.rs
+@@ -33,6 +33,16 @@ impl crate::Tokenizer for Tok {
+     fn decode(&self, ids: &[u32]) -> xn::Result<String> {
+         self.0.decode(ids, true).map_err(xn::Error::wrap)
+     }
++
++    fn encode_spans(&self, text: &str) -> xn::Result<Vec<(u32, usize, usize)>> {
++        let encoded = self.0.encode(text, false).map_err(xn::Error::wrap)?;
++        Ok(encoded
++            .get_ids()
++            .iter()
++            .zip(encoded.get_offsets())
++            .map(|(&id, &(start, end))| (id, start, end))
++            .collect())
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/ptts/src/transformer.rs b/ptts/src/transformer.rs
+index c32e372..49e6ed6 100644
+--- a/ptts/src/transformer.rs
++++ b/ptts/src/transformer.rs
+@@ -91,6 +91,27 @@ impl<T: WithDTypeF, B: Backend> DeviceStep<T, B> {
+     }
+ }
+ 
++/// Where the prompted text sits in a flow-LM key/value cache.
++///
++/// `start` is the first text token, after the voice prompt and any prefix sink, and `len` is
++/// how many text tokens follow. `layer` is which transformer layer's attention to read.
++/// [`TextSpan::middle`] uses the middle layer: for the six-layer Phonon checkpoints that is
++/// layer 3, which is where a text alignment is usually sharpest.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct TextSpan {
++    pub start: usize,
++    pub len: usize,
++    pub layer: usize,
++}
++
++impl TextSpan {
++    /// A span read from the middle layer of a model with `layers` layers.
++    pub fn middle(start: usize, len: usize, layers: usize) -> Self {
++        let layer = if layers == 0 { 0 } else { layers / 2 };
++        Self { start, len, layer: layer.min(layers.saturating_sub(1)) }
++    }
++}
++
+ /// Streaming multi-head attention (used by the flow LM transformer).
+ pub struct StreamingMultiheadAttention<Q: BackendQ> {
+     in_proj: Q::LinearQ,
+@@ -131,6 +152,8 @@ impl<Q: BackendQ> StreamingMultiheadAttention<Q> {
+         Ok(StreamingMHAState { k_cache, v_cache, current_end: 0 })
+     }
+ 
++    /// The plain forward, kept for the grouped-query test. Generation calls [`Self::forward_inner`].
++    #[cfg(test)]
+     #[tracing::instrument(name = "attn", skip_all)]
+     pub(crate) fn forward(
+         &self,
+@@ -140,6 +163,23 @@ impl<Q: BackendQ> StreamingMultiheadAttention<Q> {
+         mask: Option<&Tensor<Q::T, Q::B>>,
+         step: Option<&DeviceStep<Q::T, Q::B>>,
+     ) -> Result<Tensor<Q::T, Q::B>> {
++        Ok(self.forward_inner(query, rope, state, mask, step, None)?.0)
++    }
++
++    /// As [`Self::forward`]. When `probe` is set and this step is a single new frame, also
++    /// returns that frame's attention over the probed text tokens. `probe == None` computes
++    /// nothing beyond the ordinary forward: no extra matmul and no extra readback.
++    #[allow(clippy::type_complexity)]
++    #[tracing::instrument(name = "attn", skip_all)]
++    pub(crate) fn forward_inner(
++        &self,
++        query: &Tensor<Q::T, Q::B>,
++        rope: &RotaryEmbedding<Q::T, Q::B>,
++        state: &mut StreamingMHAState<Q::T, Q::B>,
++        mask: Option<&Tensor<Q::T, Q::B>>,
++        step: Option<&DeviceStep<Q::T, Q::B>>,
++        probe: Option<TextSpan>,
++    ) -> Result<(Tensor<Q::T, Q::B>, Option<Tensor<Q::T, Q::B>>)> {
+         use xn::ModuleT;
+         let (b, t, _) = query.dims3()?;
+         let (h, kvh) = (self.num_heads, self.num_kv_heads);
+@@ -173,13 +213,21 @@ impl<Q: BackendQ> StreamingMultiheadAttention<Q> {
+             let keys = state.k_cache.narrow(1, 0..kv)?;
+             let values = state.v_cache.narrow(1, 0..kv)?;
+             let x = q.sdpa_decode(&keys, &values, Some(&step.mask), inv_sqrt_d)?;
+-            return self.out_proj.forward(&x);
++            return Ok((self.out_proj.forward(&x)?, None));
+         }
+ 
+         let (k, v) = state.complete_kv(&k, &v)?;
+ 
+-        let x = if t == 1 {
+-            q.sdpa_decode(&k, &v, mask, inv_sqrt_d)?
++        let (x, row) = if t == 1 {
++            // The row is the attention the model is about to use, scored the same way and
++            // then sliced to the text. It is computed only when a caller asked for it.
++            let row = match probe {
++                Some(span) if span.len > 0 => {
++                    Some(text_attention_row::<Q>(&q, &k, span, inv_sqrt_d)?)
++                }
++                _ => None,
++            };
++            (q.sdpa_decode(&k, &v, mask, inv_sqrt_d)?, row)
+         } else {
+             // Transpose to [b, h, t, d] for attention
+             let q = q.transpose(1, 2)?;
+@@ -197,10 +245,41 @@ impl<Q: BackendQ> StreamingMultiheadAttention<Q> {
+             let x = attn.matmul(&v)?;
+ 
+             // Back to [b, t, h*d]
+-            x.transpose(1, 2)?.reshape((b, t, self.attn_dim))?.contiguous()?
++            (x.transpose(1, 2)?.reshape((b, t, self.attn_dim))?.contiguous()?, None)
+         };
+-        self.out_proj.forward(&x)
++        Ok((self.out_proj.forward(&x)?, row))
++    }
++}
++
++/// Mean attention of one new frame over the text tokens in `span`.
++///
++/// `q` is `[batch, 1, heads, dim]` and `k` is the filled cache, `[batch, keys, heads, dim]`.
++/// The softmax is over every cached key, voice prompt and earlier frames included, and the
++/// result keeps only the text positions, averaged over heads. Those weights do not sum to 1:
++/// the rest of the mass sits on the voice and on the frames already generated. The tensor
++/// stays on `q`'s device; a caller that wants it on the host reads it back with the audio.
++pub(crate) fn text_attention_row<Q: BackendQ>(
++    q: &Tensor<Q::T, Q::B>,
++    k: &TensorView<Q::T, Q::B>,
++    span: TextSpan,
++    scale: f32,
++) -> Result<Tensor<Q::T, Q::B>> {
++    let end = span.start + span.len;
++    let seq = k.dims().get(1).copied().unwrap_or(0);
++    if span.len == 0 || end > seq {
++        xn::bail!("text span {}..{end} does not fit the {seq} cached positions", span.start);
+     }
++    let heads = q.dim(2)?;
++    // [b, h, 1, d] against [b, h, keys, d], the same layout the prefill attention uses.
++    let q = q.transpose(1, 2)?;
++    let k = k.transpose(1, 2)?;
++    let probs = q.matmul_t(&k)?.scale(Q::T::from_f32(scale))?.softmax()?;
++    let text = probs.narrow(3, span.start..end)?.contiguous()?;
++    let mean = text.sum_keepdim(vec![1])?.scale(Q::T::from_f32(1.0 / heads as f32))?;
++    // [batch, 1, 1, len] -> [len], the first row of the batch. Generation runs at batch 1.
++    // Reshape the owned tensor: a view reshape only changes rank by one, and retrying it
++    // does not terminate.
++    mean.narrow(0, 0..1)?.contiguous()?.reshape(span.len)
+ }
+ // ---- KV Cache ----
+ 
+@@ -338,6 +417,18 @@ impl<T: WithDTypeF, B: Backend> StreamingTransformerState<T, B> {
+         }
+         Ok(Self { layer_states })
+     }
++
++    /// How many positions the flow-LM cache has filled. Every layer advances together, so the
++    /// first one says it for all of them. A state with no flow-LM layer reports 0.
++    pub fn flow_len(&self) -> usize {
++        self.layer_states
++            .iter()
++            .find_map(|layer| match layer {
++                LayerAttentionState::FlowLm(mha) => Some(mha.current_end),
++                LayerAttentionState::Mimi(_) => None,
++            })
++            .unwrap_or(0)
++    }
+ }
+ 
+ // ---- MimiStreamingMultiheadAttention ----
+@@ -535,6 +626,7 @@ impl<Q: BackendQ> StreamingTransformerLayer<Q> {
+         Ok(s)
+     }
+ 
++    #[allow(clippy::type_complexity)]
+     #[tracing::instrument(name = "transformer-layer", skip_all)]
+     pub(crate) fn forward(
+         &self,
+@@ -543,20 +635,21 @@ impl<Q: BackendQ> StreamingTransformerLayer<Q> {
+         state: &mut LayerAttentionState<Q::T, Q::B>,
+         mask: Option<&Tensor<Q::T, Q::B>>,
+         step: Option<&DeviceStep<Q::T, Q::B>>,
+-    ) -> Result<Tensor<Q::T, Q::B>> {
++        probe: Option<TextSpan>,
++    ) -> Result<(Tensor<Q::T, Q::B>, Option<Tensor<Q::T, Q::B>>)> {
+         use xn::ModuleT;
+ 
+         // Self-attention block: x + layer_scale_1(attn(norm1(x)))
+         let norm1 = self.norm1.forward(x)?;
+-        let mut attn_out = match (&self.self_attn, state) {
++        let (mut attn_out, row) = match (&self.self_attn, state) {
+             (AttentionKind::Mimi(_), _) if step.is_some() => {
+                 xn::bail!("a device-position step runs only flow-LM attention, not Mimi's")
+             }
+             (AttentionKind::Mimi(attn), LayerAttentionState::Mimi(cache)) => {
+-                attn.forward(&norm1, rope, cache, mask)?
++                (attn.forward(&norm1, rope, cache, mask)?, None)
+             }
+             (AttentionKind::FlowLm(attn), LayerAttentionState::FlowLm(mha_state)) => {
+-                attn.forward(&norm1, rope, mha_state, mask, step)?
++                attn.forward_inner(&norm1, rope, mha_state, mask, step, probe)?
+             }
+             _ => xn::bail!("attention kind and state type mismatch"),
+         };
+@@ -578,7 +671,7 @@ impl<Q: BackendQ> StreamingTransformerLayer<Q> {
+         if let Some(ls) = &self.layer_scale_2 {
+             ff_out = ls.forward(&ff_out)?;
+         }
+-        x.add(&ff_out)
++        Ok((x.add(&ff_out)?, row))
+     }
+ }
+ 
+@@ -692,6 +785,20 @@ impl<Q: BackendQ> StreamingTransformer<Q> {
+         x: &Tensor<Q::T, Q::B>,
+         state: &mut StreamingTransformerState<Q::T, Q::B>,
+     ) -> Result<Tensor<Q::T, Q::B>> {
++        Ok(self.forward_span(x, state, None)?.0)
++    }
++
++    /// As [`Self::forward`], also returning the text-attention row when `span` names a layer.
++    #[allow(clippy::type_complexity)]
++    ///
++    /// `None` takes the ordinary path: the layer probe is never set, so no attention row is
++    /// computed. The row, when there is one, comes from the single layer `span.layer` names.
++    pub fn forward_span(
++        &self,
++        x: &Tensor<Q::T, Q::B>,
++        state: &mut StreamingTransformerState<Q::T, Q::B>,
++        span: Option<TextSpan>,
++    ) -> Result<(Tensor<Q::T, Q::B>, Option<Tensor<Q::T, Q::B>>)> {
+         let mut x = x.clone();
+         let (_, seq_len, _) = x.dims3()?;
+         // At single-token decode every cached key is visible, so the causal mask is identically
+@@ -743,10 +850,18 @@ impl<Q: BackendQ> StreamingTransformer<Q> {
+             .unwrap_or(0);
+         let rope =
+             RotaryEmbedding::new(self.head_dim, offset, seq_len, self.max_period, x.device())?;
+-        for (layer, layer_state) in self.layers.iter().zip(state.layer_states.iter_mut()) {
+-            x = layer.forward(&x, &rope, layer_state, mask.as_ref(), None)?;
++        let mut row = None;
++        for (index, (layer, layer_state)) in
++            self.layers.iter().zip(state.layer_states.iter_mut()).enumerate()
++        {
++            let probe = span.filter(|span| span.layer == index && span.len > 0);
++            let (y, layer_row) = layer.forward(&x, &rope, layer_state, mask.as_ref(), None, probe)?;
++            x = y;
++            if layer_row.is_some() {
++                row = layer_row;
++            }
+         }
+-        Ok(x)
++        Ok((x, row))
+     }
+ 
+     /// The RoPE table for positions `0..len`, for [`DeviceStep::new`].
+@@ -769,7 +884,7 @@ impl<Q: BackendQ> StreamingTransformer<Q> {
+     ) -> Result<Tensor<Q::T, Q::B>> {
+         let mut x = x.clone();
+         for (layer, layer_state) in self.layers.iter().zip(state.layer_states.iter_mut()) {
+-            x = layer.forward(&x, &step.rope, layer_state, None, Some(step))?;
++            x = layer.forward(&x, &step.rope, layer_state, None, Some(step), None)?.0;
+         }
+         Ok(x)
+     }
+@@ -1189,3 +1304,39 @@ mod q8_tests {
+         assert!(err.to_string().contains("Mimi"), "{err}");
+     }
+ }
++
++#[cfg(test)]
++mod text_row_tests {
++    use super::*;
++    use xn::CpuDevice;
++
++    type Q = xn::Unquantized<f32, CpuDevice>;
++
++    #[test]
++    fn the_row_peaks_on_the_text_token_the_query_matches() {
++        let dev = &CpuDevice;
++        // One head, dim 2. The query is [1, 0]. Keys: a voice position, two text positions,
++        // then a frame. Only the first text position matches the query.
++        let q = Tensor::<f32, CpuDevice>::from_vec(vec![1.0, 0.0], (1, 1, 1, 2), dev).unwrap();
++        let k = Tensor::<f32, CpuDevice>::from_vec(
++            vec![0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0],
++            (1, 4, 1, 2),
++            dev,
++        )
++        .unwrap();
++        let keys = k.narrow(1, 0..4).unwrap();
++        let span = TextSpan { start: 1, len: 2, layer: 0 };
++        let row = text_attention_row::<Q>(&q, &keys, span, 1.0 / 2.0_f32.sqrt()).unwrap();
++        let values = row.to_vec1().unwrap();
++        assert_eq!(values.len(), 2, "{values:?}");
++        assert!(values[0] > values[1], "the matching text token should win: {values:?}");
++        // Softmax was over all four keys, so the text slice does not use up the whole mass.
++        assert!(values[0] + values[1] < 0.99, "voice and frame keys keep some mass: {values:?}");
++    }
++
++    #[test]
++    fn the_middle_layer_of_six_is_the_third() {
++        assert_eq!(TextSpan::middle(4, 10, 6), TextSpan { start: 4, len: 10, layer: 3 });
++        assert_eq!(TextSpan::middle(0, 1, 1).layer, 0);
++    }
++}
+diff --git a/ptts/src/tts_model.rs b/ptts/src/tts_model.rs
+index 0b7e716..e6692aa 100644
+--- a/ptts/src/tts_model.rs
++++ b/ptts/src/tts_model.rs
+@@ -421,6 +421,65 @@ impl<Q: BackendQ> TTSModel<Q> {
+         Ok((latent, is_eos))
+     }
+ 
++    /// Where the text just prompted occupies the cache, and which layer to read it from.
++    ///
++    /// Call this once, after [`Self::prompt_text`] and before the first frame: the cache grows
++    /// with every frame, so a span taken later would point at audio. The middle layer is the
++    /// one [`crate::transformer::TextSpan::middle`] picks. An empty prompt has length 0, and
++    /// no attention row is computed for it.
++    pub fn text_span(&self, state: &TTSState<Q>, n_tokens: usize) -> crate::transformer::TextSpan {
++        let end = state.flow_lm_state.transformer_state.flow_len();
++        let start = end.saturating_sub(n_tokens);
++        let len = n_tokens.min(end - start);
++        crate::transformer::TextSpan::middle(start, len, self.flow_lm.transformer.layers.len())
++    }
++
++    /// As [`Self::generate_step_parts`], also returning the frame's text-attention row.
++    ///
++    /// The row stays on the device. [`Self::generate_step_parts`] is what runs when timings
++    /// were not asked for, and it does not compute one.
++    #[allow(clippy::type_complexity)]
++    pub fn generate_step_aligned(
++        &self,
++        state: &mut TTSState<Q>,
++        input: crate::flow_lm::StepInput<'_, Q>,
++        rng: &mut impl crate::flow_lm::Rng,
++        span: crate::transformer::TextSpan,
++    ) -> Result<(Tensor<Q::T, Q::B>, Tensor<Q::T, Q::B>, Tensor<Q::T, Q::B>)> {
++        self.flow_lm.sample_next_latent_aligned(
++            input,
++            &self.empty_text()?,
++            &mut state.flow_lm_state,
++            self.lsd_decode_steps,
++            rng,
++            span,
++        )
++    }
++
++    /// As [`Self::generate_step_cfg`], also returning the conditional branch's text attention.
++    #[allow(clippy::type_complexity)]
++    pub fn generate_step_cfg_aligned(
++        &self,
++        state: &mut TTSState<Q>,
++        null_state: &mut TTSState<Q>,
++        cfg_coef: f32,
++        input: crate::flow_lm::StepInput<'_, Q>,
++        rng: &mut impl crate::flow_lm::Rng,
++        span: crate::transformer::TextSpan,
++    ) -> Result<(Tensor<Q::T, Q::B>, bool, Tensor<Q::T, Q::B>)> {
++        self.flow_lm.sample_next_latent_cfg_aligned(
++            input,
++            &self.empty_text()?,
++            &mut state.flow_lm_state,
++            &mut null_state.flow_lm_state,
++            cfg_coef,
++            self.lsd_decode_steps,
++            rng,
++            self.eos_threshold,
++            span,
++        )
++    }
++
+     /// Decode latent to audio using mimi (streaming).
+     pub fn decode_latent(
+         &self,
