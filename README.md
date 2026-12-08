@@ -19,6 +19,9 @@ same language while the phone is still locked.
 
 Version 1.0.6 adds optional word highlighting in compatible reading apps.
 
+Version 1.0.7 updates the pronunciation rules and adds optional **Volume
+boost** for speech and previews. Volume boost is off by default.
+
 Open **Manage imported voices**, choose **Add voice** and pick a compatible
 Phonon .safetensors file in Files. Use **Preview voice** before saving; the
 sample uses English until you choose a language. Enter a name and select one of
@@ -47,6 +50,10 @@ Turn on **Play when voice changes** to hear a sample when you choose a voice.
 **Pause length** applies to previews and system speech. Choose **Shorter** or
 **Longer** to change sustained quiet gaps, or keep **Default** for the original
 gap timing. This does not change punctuation or the speaking rate.
+
+**Volume boost** is off by default. After first unlock, it can make
+Phonon louder while softening loud peaks. Start with a comfortable
+system volume.
 
 To follow along word by word, enable **Word highlighting (experimental)** and
 select Phonon in a reader that supports Android word highlighting. Use normal
@@ -82,3 +89,9 @@ before building `ptts-ffi`.
 For the word timing support from 1.0.6 onward, also apply
 `native/ptts-android-word-timing.patch` after those three patches. This code
 builds on [Christian Alfoni's xn-ptts prototype](https://github.com/christianalfoni/xn-ptts/pull/1).
+
+Apply `native/ptts-normalization-0.8.2.patch` last to backport Gradium's updated
+text rules while preserving UK sterling handling, the model and the
+Android word-highlighting interface.
+Link the JNI bridge with the patched runtime and Android's log library
+(`-llog`). Use `-Wl,--no-undefined` to catch missing dependencies before packaging.

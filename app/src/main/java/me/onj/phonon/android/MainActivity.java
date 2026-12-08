@@ -105,6 +105,12 @@ public final class MainActivity extends Activity {
         manageVoices = button(page, "Manage imported voices", this::manageImportedVoices);
         manageVoices.setEnabled(false);
         pauseLength = button(page, "Pause length: " + PauseLength.selected(this).label, this::choosePauseLength);
+        CheckBox volumeBoost = new CheckBox(this);
+        volumeBoost.setText("Volume boost");
+        volumeBoost.setChecked(preferences.getBoolean(VolumeBoost.KEY, false));
+        volumeBoost.setOnCheckedChangeListener((view, checked) ->
+                preferences.edit().putBoolean(VolumeBoost.KEY, checked).apply());
+        page.addView(volumeBoost);
         heading(page, "Preview", 20);
         CheckBox autoPlay = new CheckBox(this);
         autoPlay.setText("Play when voice changes");

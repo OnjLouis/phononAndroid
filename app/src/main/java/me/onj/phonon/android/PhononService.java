@@ -136,6 +136,8 @@ public final class PhononService extends TextToSpeechService {
                 if (callback.start(NativeEngine.SAMPLE_RATE, AudioFormat.ENCODING_PCM_16BIT, 1) != SUCCESS) return;
                 String original = text == null ? "" : text.toString();
                 PauseLength pause = PauseLength.selected(this);
+                boolean boostVolume = BootStorage.unlocked(this)
+                        && getSharedPreferences("phonon", MODE_PRIVATE).getBoolean(VolumeBoost.KEY, false);
                 NativeEngine.MarkerSink markers = null;
                 if (!original.isEmpty()
                         && original.length() <= WordHighlight.MAX_TEXT_LENGTH && draftToken == null
@@ -153,6 +155,7 @@ public final class PhononService extends TextToSpeechService {
                         request.getSpeechRate(), request.getPitch(), pause, (pcm, length) -> {
                             int max = callback.getMaxBufferSize() & ~1;
                             if (max == 0 || destroyed || token != generation.get()) return false;
+                            if (boostVolume) VolumeBoost.apply(pcm, length);
                             for (int offset = 0; offset < length; offset += max) {
                                 if (token != generation.get()
                                         || callback.audioAvailable(pcm, offset, Math.min(max, length - offset)) != SUCCESS) return false;
