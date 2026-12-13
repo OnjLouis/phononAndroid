@@ -5,6 +5,13 @@ voices in English, French, German, Spanish and Portuguese. English character
 voices are included. It uses Android's speaking rate and pitch controls;
 100% is normal speed and faster requests can reach up to three times normal.
 
+## What's new in 2.0.0
+
+- Ten downloadable languages add 58 voices. The original five remain built in.
+- Download or remove several packs together, or use **Select all**. Status
+  names your downloads, and installed packs appear first when you open the list.
+- Previous and Next announce the destination language or voice and wrap.
+
 Version 1.0.2 reads UK currency in English using pounds and pence, including
 "one penny." Keep another working speech engine available while testing
 Phonon with TalkBack.
@@ -18,6 +25,22 @@ system voice stays private until unlock; Phonon uses a built-in voice of the
 same language while the phone is still locked.
 
 Version 1.0.6 adds optional word highlighting in compatible reading apps.
+
+## Downloadable languages
+
+Open **Manage languages** to see each pack's size. Select individual languages
+or use **Select all**, then choose **Download selected** or **Remove selected**.
+Phonon announces completed downloads. Downloads continue when the
+dialog closes while the app is running. Reopen it to check progress, cancel,
+or remove installed packs. The five bundled languages remain available
+offline and cannot be removed. Downloaded voices also speak offline. If a
+downloaded system voice is unavailable before the first unlock or is removed,
+Phonon uses a bundled voice.
+
+Optional packs: Arabic, Dutch, Finnish, Hindi, Italian, Japanese, Korean,
+Norwegian Bokmal, Polish and Swedish.
+
+## Imported voices
 
 Version 1.0.7 updates the pronunciation rules and adds optional **Volume
 boost** for speech and previews. Volume boost is off by default.

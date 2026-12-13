@@ -27,12 +27,27 @@ final class VoiceCatalog {
     private static final String SYSTEM_VOICE = "systemVoice";
     private static final String SYSTEM_LANGUAGE = "systemVoiceRequestLanguage";
 
-    record Entry(String id, String name, String modelName, Locale locale, boolean character, File importFile) {
+    record Entry(String id, String name, String modelName, Locale locale, boolean character, File importFile,
+                 LanguagePacks.Pack pack) {
+        Entry(String id, String name, String modelName, Locale locale, boolean character, File importFile) {
+            this(id, name, modelName, locale, character, importFile, null);
+        }
         String language() { return locale.getLanguage(); }
+        String engineLanguage() { return pack == null ? language() : pack.code(); }
     }
     private static List<Entry> stock;
     private static List<Entry> installed;
-    private static Set<Locale> installedLocales;
+    private static Set<Locale> stockLocales;
+
+    private static String voiceId(Locale locale, String name) {
+        String stem = Normalizer.normalize(name, Normalizer.Form.NFD).replaceAll("\\p{M}", "")
+                .toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-");
+        return "phonon-" + locale.toLanguageTag() + "-" + stem;
+    }
+
+    private static String packVoiceId(LanguagePacks.Pack pack, String name) {
+        return "pack-" + voiceId(pack.locale(), name);
+    }
 
     static synchronized List<Entry> entries(Context context) {
         if (!BootStorage.unlocked(context)) return stock(context);
@@ -41,6 +56,12 @@ final class VoiceCatalog {
         ImportedVoices.cleanInterruptedWrites(context);
         for (ImportedVoices.Entry imported : ImportedVoices.entries(context)) {
             entries.add(new Entry(imported.id(), imported.name(), "", imported.locale(), false, imported.file()));
+        }
+        for (LanguagePacks.Pack pack : LanguagePacks.CATALOGUE) {
+            if (LanguagePacks.installed(LanguagePackJobs.root(context), pack) == null) continue;
+            for (String name : pack.names()) {
+                entries.add(new Entry(packVoiceId(pack, name), name, name, pack.locale(), false, null, pack));
+            }
         }
         sort(entries);
         return installed = Collections.unmodifiableList(entries);
@@ -59,15 +80,14 @@ final class VoiceCatalog {
                 String tag = voice.getString("locale");
                 boolean character = tag.equals("characters");
                 Locale locale = Locale.forLanguageTag(character ? "en-US" : tag);
-                String id = "phonon-" + locale.toLanguageTag() + "-" + Normalizer.normalize(name, Normalizer.Form.NFD)
-                        .replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-");
+                String id = voiceId(locale, name);
                 if (!ids.add(id)) throw new IOException("Duplicate voice identifier");
                 items.add(new Entry(id, name, modelName, locale, character, null));
             }
             sort(items);
             Set<Locale> locales = new LinkedHashSet<>();
             for (Entry entry : items) locales.add(entry.locale());
-            installedLocales = Collections.unmodifiableSet(locales);
+            stockLocales = Collections.unmodifiableSet(locales);
             return stock = Collections.unmodifiableList(items);
         } catch (Exception e) {
             throw new IllegalStateException("Bundled voice list is invalid", e);
@@ -120,6 +140,17 @@ final class VoiceCatalog {
         List<Entry> choices = matching(context, lang);
         for (Entry e : choices) if (e.importFile() == null && !e.character() && hasCountry(e, country)) return e;
         for (Entry e : choices) if (e.importFile() == null && !e.character()) return e;
+        return stockPreferred(context, lang, country);
+    }
+
+    static Entry stockPreferred(Context context, String lang, String country) {
+        Entry languageMatch = null;
+        for (Entry e : stock(context)) {
+            if (e.character() || !(e.language().equalsIgnoreCase(lang) || e.locale().getISO3Language().equalsIgnoreCase(lang))) continue;
+            if (hasCountry(e, country)) return e;
+            if (languageMatch == null) languageMatch = e;
+        }
+        if (languageMatch != null) return languageMatch;
         for (Entry e : stock(context)) if (e.name().equals("Freya")) return e;
         return stock(context).get(0);
     }
@@ -134,9 +165,38 @@ final class VoiceCatalog {
 
     static String defaultName(Locale locale) { return DEFAULT_PREFIX + locale.toLanguageTag(); }
 
-    static synchronized Set<Locale> locales(Context context) {
+    static synchronized Set<Locale> importLocales(Context context) {
         stock(context);
-        return installedLocales;
+        return stockLocales;
+    }
+
+    static Set<Locale> locales(Context context) {
+        Set<Locale> locales = new LinkedHashSet<>();
+        for (Entry entry : entries(context)) locales.add(entry.locale());
+        return locales;
+    }
+
+    static Locale optionalVoiceLocale(String id) {
+        if (id == null) return null;
+        for (LanguagePacks.Pack pack : LanguagePacks.CATALOGUE) {
+            if (defaultName(pack.locale()).equals(id)) return pack.locale();
+            if (id.startsWith("pack-phonon-" + pack.tag() + "-")) {
+                for (String name : pack.names()) if (packVoiceId(pack, name).equals(id)) return pack.locale();
+            }
+        }
+        return null;
+    }
+
+    static synchronized void packsChanged(Context context, boolean removal) {
+        installed = null;
+        if (removal) {
+            SharedPreferences prefs = preferences(context);
+            String id = prefs.getString(SYSTEM_VOICE, null);
+            if (optionalVoiceLocale(id) != null && named(context, id) == null) {
+                prefs.edit().remove(SYSTEM_VOICE).remove(SYSTEM_LANGUAGE).apply();
+            }
+            syncBootSelection(context);
+        }
     }
 
     static Locale defaultLocale(Context context, String id) {
@@ -168,8 +228,8 @@ final class VoiceCatalog {
             return;
         }
         // The boot preferences contain only a stock voice, never an imported identifier.
-        Entry available = selected.importFile() == null ? selected
-                : preferred(context, selected.language(), selected.locale().getCountry());
+        Entry available = selected.importFile() == null && selected.pack() == null ? selected
+                : stockPreferred(context, selected.language(), selected.locale().getCountry());
         boot.putString(SYSTEM_VOICE, available.id())
                 .putString(SYSTEM_LANGUAGE, preferences(context).getString(SYSTEM_LANGUAGE, "")).apply();
     }
@@ -178,6 +238,8 @@ final class VoiceCatalog {
         Entry explicit = named(context, id);
         if (explicit != null) return explicit;
         Locale alias = defaultLocale(context, id);
+        Locale optional = optionalVoiceLocale(id);
+        if (optional != null && alias == null) return stockPreferred(context, optional.getLanguage(), optional.getCountry());
         Entry fallback = alias == null ? preferred(context, lang, country)
                 : preferred(context, alias.getLanguage(), alias.getCountry());
         Entry selected = savedSystemVoice(context);

@@ -49,7 +49,7 @@ final class ImportedVoices {
                 JSONObject metadata = new JSONObject(new String(Files.readAllBytes(sidecar.toPath()), StandardCharsets.UTF_8));
                 Locale locale = Locale.forLanguageTag(metadata.getString("locale"));
                 String name = checkedName(metadata.getString("name"));
-                if (!VoiceCatalog.locales(context).contains(locale)) continue;
+                if (!VoiceCatalog.importLocales(context).contains(locale)) continue;
                 results.add(new Entry(folder.getName(), name, locale, file));
             } catch (IOException | JSONException ignored) {
                 // A damaged import must never prevent the stock voices from loading.
@@ -60,7 +60,7 @@ final class ImportedVoices {
 
     static Entry add(Context context, byte[] bytes, String name, Locale locale) throws IOException {
         name = checkedName(name);
-        if (!VoiceCatalog.locales(context).contains(locale)) throw new IOException("Select a supported spoken language.");
+        if (!VoiceCatalog.importLocales(context).contains(locale)) throw new IOException("Select a supported spoken language.");
         validate(bytes);
         if (entries(context).size() >= MAX_VOICES) throw new IOException("Phonon can store up to 64 imported voices.");
 
@@ -94,7 +94,7 @@ final class ImportedVoices {
     }
 
     static void changeLanguage(Context context, String id, Locale locale) throws IOException {
-        if (!VoiceCatalog.locales(context).contains(locale)) throw new IOException("Select a supported spoken language.");
+        if (!VoiceCatalog.importLocales(context).contains(locale)) throw new IOException("Select a supported spoken language.");
         for (Entry entry : entries(context)) {
             if (!entry.id().equals(id)) continue;
             if (entry.locale().equals(locale)) return;

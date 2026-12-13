@@ -27,7 +27,7 @@ final class NativeEngine implements AutoCloseable {
     boolean speak(String text, VoiceCatalog.Entry voice, int rate, int pitch, PauseLength pause,
                   AudioSink sink, MarkerSink markers) {
         String name = voice.importFile() == null ? voice.modelName() : "_phonon_import";
-        return render(handle, utf8(text), utf8(voice.language()), utf8(name),
+        return render(handle, utf8(text), utf8(voice.engineLanguage()), utf8(name),
                 scale(rate, 3f), scale(pitch, 2f), pause.nativeMode, sink, markers);
     }
 

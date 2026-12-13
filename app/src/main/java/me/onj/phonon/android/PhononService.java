@@ -24,7 +24,8 @@ public final class PhononService extends TextToSpeechService {
     private final AtomicLong generation = new AtomicLong();
     private final Object engineLock = new Object();
     private NativeEngine engine;
-    private File modelPath;
+    private File stockPath;
+    private File activePath;
     private boolean unlockedPrepared;
     private volatile boolean destroyed;
     private static final String DRAFT_FILE = "draft-voice.safetensors";
@@ -34,26 +35,34 @@ public final class PhononService extends TextToSpeechService {
         new Thread(() -> {
             synchronized (engineLock) {
                 if (destroyed) return;
-                try { engine(); }
+                try { prepareStock(); activate(stockPath); }
                 catch (Exception | LinkageError error) { Log.w("Phonon", "Model preload failed", error); }
             }
         }, "Phonon preload").start();
     }
 
-    private NativeEngine engine() throws Exception {
-        if (engine == null) {
-            File path = ModelFiles.prepare(this);
-            engine = new NativeEngine(path.getPath());
-            modelPath = path;
-            ModelFiles.discardSuperseded(this, path);
+    private void prepareStock() throws Exception {
+        if (stockPath == null) {
+            stockPath = ModelFiles.prepare(this);
+            activate(stockPath);
+            ModelFiles.discardSuperseded(this, stockPath);
         }
         if (!unlockedPrepared && BootStorage.unlocked(this)) {
             new File(getCacheDir(), DRAFT_FILE).delete();
             VoiceCatalog.syncBootSelection(this);
             PauseLength.syncBootPreference(this);
-            ModelFiles.discardSuperseded(this, modelPath);
+            ModelFiles.discardSuperseded(this, stockPath);
             unlockedPrepared = true;
         }
+    }
+
+    private NativeEngine activate(File path) throws java.io.IOException {
+        if (engine != null && path.equals(activePath)) return engine;
+        if (engine != null) engine.close();
+        engine = null;
+        activePath = null;
+        engine = new NativeEngine(path.getPath());
+        activePath = path;
         return engine;
     }
 
@@ -82,7 +91,9 @@ public final class PhononService extends TextToSpeechService {
     }
 
     @Override public int onIsValidVoiceName(String name) {
-        return VoiceCatalog.named(this, name) != null || VoiceCatalog.defaultLocale(this, name) != null ? SUCCESS : ERROR;
+        // Android may cache an installed voice ID after the user removes its language.
+        return VoiceCatalog.named(this, name) != null || VoiceCatalog.defaultLocale(this, name) != null
+                || VoiceCatalog.optionalVoiceLocale(name) != null ? SUCCESS : ERROR;
     }
 
     @Override public int onLoadVoice(String name) { return onIsValidVoiceName(name); }
@@ -114,7 +125,7 @@ public final class PhononService extends TextToSpeechService {
             if (destroyed || token != generation.get()) return;
             File draftFile = null;
             try {
-                NativeEngine active = engine();
+                prepareStock();
                 String draftToken = BootStorage.unlocked(this) && request.getCallerUid() == android.os.Process.myUid()
                         ? request.getParams().getString(draftKey(this)) : null;
                 VoiceCatalog.Entry voice;
@@ -128,9 +139,27 @@ public final class PhononService extends TextToSpeechService {
                     voice = new VoiceCatalog.Entry(pending.token(), "", "", pending.locale(), false, draftFile);
                 }
                 VoiceCatalog.Entry selected = voice;
+                if (destroyed || token != generation.get()) return;
+                NativeEngine active = null;
+                if (voice.pack() != null && BootStorage.unlocked(this)) {
+                    var root = LanguagePackJobs.root(this);
+                    var expected = root.resolve(voice.pack().directory()).toFile();
+                    var path = expected.equals(activePath) && expected.isDirectory() ? expected.toPath()
+                            : LanguagePacks.installed(root, voice.pack());
+                    if (path != null) {
+                        try { active = activate(path.toFile()); }
+                        catch (java.io.IOException failure) {
+                            Log.w("Phonon", "Optional model unavailable; using a built-in voice", failure);
+                        }
+                    }
+                }
+                if (active == null) {
+                    if (voice.pack() != null) selected = VoiceCatalog.stockPreferred(this, voice.language(), voice.locale().getCountry());
+                    active = activate(stockPath);
+                }
                 if (!active.prepareVoice(voice)) {
                     if (draftToken != null) { rejectDraft(callback); return; }
-                    selected = VoiceCatalog.preferred(this, voice.language(), voice.locale().getCountry());
+                    selected = VoiceCatalog.stockPreferred(this, voice.language(), voice.locale().getCountry());
                 }
                 if (token != generation.get()) return;
                 if (callback.start(NativeEngine.SAMPLE_RATE, AudioFormat.ENCODING_PCM_16BIT, 1) != SUCCESS) return;
