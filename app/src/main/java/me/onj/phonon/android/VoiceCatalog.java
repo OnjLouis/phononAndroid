@@ -54,9 +54,8 @@ final class VoiceCatalog {
         if (installed != null) return installed;
         List<Entry> entries = new ArrayList<>(stock(context));
         ImportedVoices.cleanInterruptedWrites(context);
-        for (ImportedVoices.Entry imported : ImportedVoices.entries(context)) {
-            entries.add(new Entry(imported.id(), imported.name(), "", imported.locale(), false, imported.file()));
-        }
+        Set<Locale> importable = importLocales(context);
+        for (Entry imported : importedEntries(context)) if (importable.contains(imported.locale())) entries.add(imported);
         for (LanguagePacks.Pack pack : LanguagePacks.CATALOGUE) {
             if (LanguagePacks.installed(LanguagePackJobs.root(context), pack) == null) continue;
             for (String name : pack.names()) {
@@ -165,9 +164,34 @@ final class VoiceCatalog {
 
     static String defaultName(Locale locale) { return DEFAULT_PREFIX + locale.toLanguageTag(); }
 
+    static LanguagePacks.Pack packFor(Locale locale) {
+        for (LanguagePacks.Pack pack : LanguagePacks.CATALOGUE) if (pack.locale().equals(locale)) return pack;
+        return null;
+    }
+
+    static synchronized boolean knownImportLocale(Context context, Locale locale) {
+        stock(context);
+        return stockLocales.contains(locale) || packFor(locale) != null;
+    }
+
     static synchronized Set<Locale> importLocales(Context context) {
         stock(context);
-        return stockLocales;
+        Set<Locale> locales = new LinkedHashSet<>(stockLocales);
+        if (BootStorage.unlocked(context)) {
+            for (LanguagePacks.Pack pack : LanguagePacks.CATALOGUE) {
+                if (LanguagePacks.installed(LanguagePackJobs.root(context), pack) != null) locales.add(pack.locale());
+            }
+        }
+        return locales;
+    }
+
+    static List<Entry> importedEntries(Context context) {
+        List<Entry> imports = new ArrayList<>();
+        for (ImportedVoices.Entry entry : ImportedVoices.entries(context)) {
+            imports.add(new Entry(entry.id(), entry.name(), "", entry.locale(), false, entry.file(), packFor(entry.locale())));
+        }
+        sort(imports);
+        return imports;
     }
 
     static Set<Locale> locales(Context context) {

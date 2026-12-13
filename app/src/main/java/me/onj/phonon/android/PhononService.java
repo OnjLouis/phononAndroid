@@ -136,7 +136,8 @@ public final class PhononService extends TextToSpeechService {
                     if (pending == null || !pending.token().equals(draftToken)) { rejectDraft(callback); return; }
                     draftFile = new File(getCacheDir(), DRAFT_FILE);
                     java.nio.file.Files.write(draftFile.toPath(), pending.data());
-                    voice = new VoiceCatalog.Entry(pending.token(), "", "", pending.locale(), false, draftFile);
+                    voice = new VoiceCatalog.Entry(pending.token(), "", "", pending.locale(), false, draftFile,
+                            VoiceCatalog.packFor(pending.locale()));
                 }
                 VoiceCatalog.Entry selected = voice;
                 if (destroyed || token != generation.get()) return;
@@ -154,12 +155,15 @@ public final class PhononService extends TextToSpeechService {
                     }
                 }
                 if (active == null) {
+                    if (voice.pack() != null && draftToken != null) { rejectDraft(callback); return; }
                     if (voice.pack() != null) selected = VoiceCatalog.stockPreferred(this, voice.language(), voice.locale().getCountry());
                     active = activate(stockPath);
                 }
-                if (!active.prepareVoice(voice)) {
+                if (!active.prepareVoice(selected)) {
                     if (draftToken != null) { rejectDraft(callback); return; }
-                    selected = VoiceCatalog.stockPreferred(this, voice.language(), voice.locale().getCountry());
+                    selected = selected.pack() == null
+                            ? VoiceCatalog.stockPreferred(this, voice.language(), voice.locale().getCountry())
+                            : VoiceCatalog.preferred(this, voice.language(), voice.locale().getCountry());
                 }
                 if (token != generation.get()) return;
                 if (callback.start(NativeEngine.SAMPLE_RATE, AudioFormat.ENCODING_PCM_16BIT, 1) != SUCCESS) return;

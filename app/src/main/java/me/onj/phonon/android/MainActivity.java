@@ -327,14 +327,15 @@ public final class MainActivity extends Activity {
     }
 
     private void manageImportedVoices() {
-        List<VoiceCatalog.Entry> imports = new ArrayList<>();
-        for (VoiceCatalog.Entry entry : voices) if (entry.importFile() != null) imports.add(entry);
+        List<VoiceCatalog.Entry> imports = VoiceCatalog.importedEntries(this);
+        var available = VoiceCatalog.importLocales(this);
         AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("Manage imported voices")
                 .setPositiveButton("Add voice", (d, which) -> pickVoiceFile())
                 .setNegativeButton("Done", null);
         if (imports.isEmpty()) dialog.setMessage("No imported voices.");
         else {
-            String[] labels = imports.stream().map(e -> e.name() + ", " + e.locale().getDisplayName())
+            String[] labels = imports.stream().map(e -> e.name() + ", " + e.locale().getDisplayName()
+                            + (available.contains(e.locale()) ? "" : ", language pack not installed"))
                     .toArray(String[]::new);
             dialog.setItems(labels, (d, which) -> manageImportedVoice(imports.get(which)));
         }
@@ -342,9 +343,12 @@ public final class MainActivity extends Activity {
     }
 
     private void manageImportedVoice(VoiceCatalog.Entry entry) {
+        boolean playable = VoiceCatalog.named(this, entry.id()) != null;
+        String[] actions = playable ? new String[]{"Select for preview", "Change language", "Remove"}
+                : new String[]{"Change language", "Remove"};
         new AlertDialog.Builder(this).setTitle(entry.name())
-                .setItems(new String[]{"Select for preview", "Change language", "Remove"}, (d, which) -> {
-                    switch (which) {
+                .setItems(actions, (d, which) -> {
+                    switch (playable ? which : which + 1) {
                         case 0 -> { group = key(entry); chooseManually(entry); }
                         case 1 -> editImportedVoice(entry);
                         case 2 -> confirmVoiceRemoval(entry);

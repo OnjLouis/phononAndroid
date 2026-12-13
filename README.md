@@ -5,6 +5,11 @@ voices in English, French, German, Spanish and Portuguese. English character
 voices are included. It uses Android's speaking rate and pitch controls;
 100% is normal speed and faster requests can reach up to three times normal.
 
+## What's new in 2.0.2
+
+Import and preview voices with an installed language pack. Removing the pack
+retains the import; reinstall the pack or change its language to use it again.
+
 ## What's new in 2.0.0
 
 - Ten downloadable languages add 58 voices. The original five remain built in.
