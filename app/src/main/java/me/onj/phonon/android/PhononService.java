@@ -171,20 +171,24 @@ public final class PhononService extends TextToSpeechService {
                 PauseLength pause = PauseLength.selected(this);
                 boolean boostVolume = BootStorage.unlocked(this)
                         && getSharedPreferences("phonon", MODE_PRIVATE).getBoolean(VolumeBoost.KEY, false);
-                NativeEngine.MarkerSink markers = null;
-                if (!original.isEmpty()
+                boolean highlight = !original.isEmpty()
                         && original.length() <= WordHighlight.MAX_TEXT_LENGTH && draftToken == null
                         && WordHighlight.compatible(request.getSpeechRate(), request.getPitch(), pause == PauseLength.DEFAULT)
                         && BootStorage.unlocked(this)
-                        && getSharedPreferences("phonon", MODE_PRIVATE).getBoolean(WordHighlight.KEY, false)) {
+                        && getSharedPreferences("phonon", MODE_PRIVATE).getBoolean(WordHighlight.KEY, false);
+                var prompt = ControlPrompt.prepare(original, selected.locale(), highlight);
+                NativeEngine.MarkerSink markers = null;
+                if (highlight && prompt.text().length() <= WordHighlight.MAX_TEXT_LENGTH) {
                     WordHighlight ranges = new WordHighlight(original);
                     markers = (frame, start, end) -> {
                         if (destroyed || token != generation.get()) return false;
+                        start = prompt.sourceOffset(start);
+                        end = prompt.sourceOffset(end);
                         if (ranges.accept(frame, start, end)) callback.rangeStart(frame, start, end);
                         return true;
                     };
                 }
-                boolean ok = original.trim().isEmpty() || active.speak(original, selected,
+                boolean ok = original.trim().isEmpty() || active.speak(prompt.text(), selected,
                         request.getSpeechRate(), request.getPitch(), pause, (pcm, length) -> {
                             int max = callback.getMaxBufferSize() & ~1;
                             if (max == 0 || destroyed || token != generation.get()) return false;

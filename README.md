@@ -1,9 +1,15 @@
 # Phonon for Android
 
-Phonon gives TalkBack and other Android text-to-speech apps 102 offline
+Phonon gives TalkBack and other Android text-to-speech apps 107 offline
 voices in English, French, German, Spanish and Portuguese. English character
 voices are included. It uses Android's speaking rate and pitch controls;
 100% is normal speed and faster requests can reach up to three times normal.
+
+## What's new in 2.0.3
+
+Five new built-in English voices: Reuben and Tilly (UK), and Sterling,
+Marlowe and Brooklyn (US). No model download is needed.
+Standalone Ctrl is spoken as Control in English.
 
 ## What's new in 2.0.2
 

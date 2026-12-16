@@ -13,8 +13,8 @@ android {
         applicationId = "me.onj.phonon.android"
         minSdk = 28
         targetSdk = 35
-        versionCode = 18
-        versionName = "2.0.2"
+        versionCode = 20
+        versionName = "2.0.3"
         testInstrumentationRunner = providers.gradleProperty("phononTestRunner")
             .orElse("me.onj.phonon.android.EngineProbe").get()
         ndk { abiFilters += "arm64-v8a" }
