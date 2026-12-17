@@ -5,6 +5,11 @@ voices in English, French, German, Spanish and Portuguese. English character
 voices are included. It uses Android's speaking rate and pitch controls;
 100% is normal speed and faster requests can reach up to three times normal.
 
+## What's new in 2.0.5
+
+Long passages read by the built-in Freya voice at 300% are less likely to
+break up. Other voices and speaking rates are unchanged.
+
 ## What's new in 2.0.4
 
 Arabic speech now names hamza above alif when the character is read on its
@@ -129,8 +134,11 @@ For the word timing support from 1.0.6 onward, also apply
 `native/ptts-android-word-timing.patch` after those three patches. This code
 builds on [Christian Alfoni's xn-ptts prototype](https://github.com/christianalfoni/xn-ptts/pull/1).
 
-Apply `native/ptts-normalization-0.8.2.patch` last to backport Gradium's updated
+Apply `native/ptts-normalization-0.8.2.patch` to backport Gradium's updated
 text rules while preserving UK sterling handling, the model and the
 Android word-highlighting interface.
+
+Apply `native/ptts-android-fast-reading.patch` last. It keeps separate
+prepared voice states for normal and fast reading in the same bounded cache.
 Link the JNI bridge with the patched runtime and Android's log library
 (`-llog`). Use `-Wl,--no-undefined` to catch missing dependencies before packaging.

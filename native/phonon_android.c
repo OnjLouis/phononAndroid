@@ -6,6 +6,7 @@
 #include "ptts.h"
 
 extern bool phonon_register_imported_voice(PttsHandle *handle, const char *path);
+extern bool phonon_set_duration_delta(PttsHandle *handle, float delta);
 typedef bool (*PhononMarkerFn)(uint32_t frame, uint32_t start, uint32_t end, void *user);
 extern bool phonon_speak_with_markers(
     PttsHandle *handle, const char *text, PttsFrameFn audio, PhononMarkerFn marker,
@@ -127,7 +128,7 @@ JNIEXPORT jboolean JNICALL Java_me_onj_phonon_android_NativeEngine_registerImpor
 
 JNIEXPORT jboolean JNICALL Java_me_onj_phonon_android_NativeEngine_render(
     JNIEnv *env, jclass cls, jlong pointer, jbyteArray text, jbyteArray lang,
-    jbyteArray voice, jfloat speed, jfloat pitch, jint pause, jobject sink, jobject markers) {
+    jbyteArray voice, jfloat speed, jfloat pitch, jint pause, jobject sink, jobject markers, jfloat duration_delta) {
     (void)cls;
     PttsHandle *handle = (PttsHandle *)(intptr_t)pointer;
     jbyte *content = NULL, *language = NULL, *name = NULL;
@@ -159,6 +160,7 @@ JNIEXPORT jboolean JNICALL Java_me_onj_phonon_android_NativeEngine_render(
         state.markers = markers;
     }
     if (!ptts_set_language(handle, (const char *)language) || !ptts_set_voice(handle, (const char *)name)) goto done;
+    if (!phonon_set_duration_delta(handle, duration_delta)) goto done;
     PttsResult result;
     ok = state.markers
         ? phonon_speak_with_markers(handle, (const char *)content, frames, mark, &state, &result)

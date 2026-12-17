@@ -1,0 +1,211 @@
+diff --git a/ptts/src/synth.rs b/ptts/src/synth.rs
+--- a/ptts/src/synth.rs
++++ b/ptts/src/synth.rs
+@@ -357,6 +357,7 @@
+     /// branch's prefix differs, the coefficient does not enter the state. Sized to the prompt;
+     /// copied out to each generation's budget.
+     primed: Mutex<Recent<Primed<Q>>>,
++    condition_key: ConditionKey,
+     conditioners: Conditioners<Q::T, Q::B>,
+     conditions: Option<Tensor<Q::T, Q::B>>,
+     /// Whether a session should decode each frame on the flow-LM's own thread rather than
+@@ -381,10 +382,21 @@
+     null_state: Option<TTSState<Q>>,
+ }
+ 
+-/// Primed prefixes by (voice, guidance), least recently used first. A linear scan, since
++type ConditionKey = Arc<[(String, String)]>;
++
++fn condition_key(values: &HashMap<String, String>) -> ConditionKey {
++    let mut ordered: Vec<_> = values.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
++    ordered.sort_unstable();
++    ordered.into()
++}
++
++#[derive(PartialEq, Eq)]
++struct PrimedKey(String, bool, ConditionKey);
++
++/// Primed prefixes by voice, guidance and conditions, least recently used first. A linear scan, since
+ /// there are at most [`MAX_PRIMED`] of them.
+ struct Recent<V> {
+-    entries: VecDeque<((String, bool), V)>,
++    entries: VecDeque<(PrimedKey, V)>,
+ }
+ 
+ impl<V> Recent<V> {
+@@ -393,7 +405,7 @@
+     }
+ 
+     /// The entry for `key`, now the most recently used.
+-    fn get(&mut self, key: &(String, bool)) -> Option<&V> {
++    fn get(&mut self, key: &PrimedKey) -> Option<&V> {
+         let i = self.entries.iter().position(|(k, _)| k == key)?;
+         let entry = self.entries.remove(i)?;
+         self.entries.push_back(entry);
+@@ -402,7 +414,7 @@
+ 
+     /// Insert `value`, evicting the least recently used entry when full. Replaces an entry
+     /// already under `key`, which a same-voice race leaves.
+-    fn insert(&mut self, key: (String, bool), value: V) {
++    fn insert(&mut self, key: PrimedKey, value: V) {
+         self.entries.retain(|(k, _)| *k != key);
+         if self.entries.len() >= MAX_PRIMED {
+             self.entries.pop_front();
+@@ -411,11 +423,7 @@
+     }
+ 
+     fn forget(&mut self, voice: &str) {
+-        self.entries.retain(|((name, _), _)| name != voice);
+-    }
+-
+-    fn clear(&mut self) {
+-        self.entries.clear();
++        self.entries.retain(|(PrimedKey(name, _, _), _)| name != voice);
+     }
+ }
+ 
+@@ -463,7 +471,7 @@
+ 
+     /// The state every chunk starts from, sized to `seq_budget` and conditioned on the voice.
+     ///
+-    /// Conditioning is the expensive part and depends only on (voice, guidance), so it happens
++    /// Conditioning is the expensive part and is cached by voice, guidance and conditions, so it happens
+     /// once per `SynthOf`; each call copies the kept prefix into fresh buffers rather than
+     /// cloning it, since a clone would share the KV storage.
+     #[allow(clippy::type_complexity)]
+@@ -495,7 +503,7 @@
+             return Err(Error::VoicePromptTooLong { frames, budget: seq_budget });
+         }
+ 
+-        let key = (name.to_string(), cfg_coef.is_some());
++        let key = PrimedKey(name.to_string(), cfg_coef.is_some(), self.condition_key.clone());
+         // Prime outside the lock so first callers for different voices do not serialise; a
+         // same-voice race primes twice and the second insert wins, harmlessly.
+         let cached = {
+@@ -761,7 +769,7 @@
+             }
+         }
+         self.conditions = default;
+-        self.primed.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
++        self.condition_key = condition_key(&conditions);
+         Ok(())
+     }
+ 
+@@ -1959,6 +1967,7 @@
+             cfg: config,
+             voices: BTreeMap::new(),
+             primed: Mutex::new(Recent::new()),
++            condition_key: Default::default(),
+             defaults: Defaults {
+                 voice: self.voice.clone(),
+                 temperature: self.temperature,
+@@ -2353,8 +2362,8 @@
+         assert_eq!(DeviceKind::Metal.resolve_for(Quant::Q80), DeviceKind::Metal);
+     }
+ 
+-    fn primed_key(i: usize) -> (String, bool) {
+-        (i.to_string(), false)
++    fn primed_key(i: usize) -> PrimedKey {
++        PrimedKey(i.to_string(), false, Default::default())
+     }
+ 
+     /// A cache holding `0..MAX_PRIMED`, each voice's value its index.
+@@ -2391,10 +2400,29 @@
+     #[test]
+     fn forgetting_a_voice_drops_both_its_guidance_keys() {
+         let mut recent = full_primed_cache();
+-        recent.insert(("0".into(), true), 0);
++        recent.insert(PrimedKey("0".into(), true, Default::default()), 0);
+         recent.forget("0");
+-        assert!(recent.entries.iter().all(|((name, _), _)| name != "0"));
++        assert!(recent.entries.iter().all(|(PrimedKey(name, _, _), _)| name != "0"));
+         assert_eq!(recent.get(&primed_key(1)), Some(&1));
++    }
++
++    #[test]
++    fn conditions_reuse_their_own_prefix_without_reusing_another() {
++        let mut recent = full_primed_cache();
++        let fast = [("duration_delta".into(), "-0.3".into()), ("other".into(), "1".into())];
++        let fast_key = |values| PrimedKey("0".into(), false, condition_key(&values));
++        let neutral = primed_key(0);
++        assert_eq!(recent.get(&neutral), Some(&0));
++        let accelerated = fast_key(fast.clone().into());
++        assert_eq!(recent.get(&accelerated), None);
++        recent.insert(accelerated, 100);
++        assert_eq!(recent.entries.len(), MAX_PRIMED);
++        assert_eq!(recent.get(&neutral), Some(&0));
++        assert_eq!(recent.get(&fast_key(fast.into_iter().rev().collect())), Some(&100));
++        assert_eq!(recent.get(&primed_key(1)), None);
++        recent.forget("0");
++        assert_eq!(recent.get(&neutral), None);
++        assert!(recent.entries.iter().all(|(PrimedKey(name, _, _), _)| name != "0"));
+     }
+ 
+     fn defaults() -> Defaults {
+diff --git a/ptts-ffi/src/cpu.rs b/ptts-ffi/src/cpu.rs
+--- a/ptts-ffi/src/cpu.rs
++++ b/ptts-ffi/src/cpu.rs
+@@ -23,6 +23,7 @@
+     /// Left `None`, the builder's defaults.
+     temperature: Option<f32>,
+     seed: Option<u64>,
++    duration_delta: f32,
+     /// Applied here rather than by `synth`, which is built with `Normalize::OFF`, so that
+     /// `set_language` can change it without a reload. `Synth` applies it first thing anyway.
+     normalize: Normalize,
+@@ -62,6 +63,7 @@
+             voice: synth.default_voice(),
+             temperature: None,
+             seed: None,
++            duration_delta: 0.0,
+             normalize,
+             synth,
+             frame_size,
+@@ -107,6 +109,20 @@
+     /// Seed the sampling from the next utterance on.
+     pub fn set_seed(&mut self, seed: u64) {
+         self.seed = Some(seed);
++    }
++
++    pub fn set_duration_delta(&mut self, delta: f32) -> Result<(), String> {
++        if self.duration_delta == delta {
++            return Ok(());
++        }
++        let conditions = if delta == 0.0 {
++            Default::default()
++        } else {
++            [("duration_delta".into(), delta.to_string())].into()
++        };
++        self.synth.set_conditions(conditions).map_err(|err| err.to_string())?;
++        self.duration_delta = delta;
++        Ok(())
+     }
+ 
+     pub fn speak(
+diff --git a/ptts-ffi/src/lib.rs b/ptts-ffi/src/lib.rs
+--- a/ptts-ffi/src/lib.rs
++++ b/ptts-ffi/src/lib.rs
+@@ -310,6 +310,23 @@
+     unsafe { (*h).engine.set_seed(seed) }
+ }
+ 
++/// `h` must be a live engine owned exclusively by the calling thread.
++#[cfg(target_os = "android")]
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn phonon_set_duration_delta(h: *mut PttsHandle, delta: f32) -> bool {
++    if h.is_null() || !(-0.5..=0.0).contains(&delta) {
++        return false;
++    }
++    let h = unsafe { &mut *h };
++    match guarded(|| h.engine.set_duration_delta(delta)) {
++        Ok(()) => true,
++        Err(e) => {
++            h.last_error = Some(c_string(&e));
++            false
++        }
++    }
++}
++
+ /// The last error on `h`, or, when `h` is null, the last `ptts_new` failure on this thread.
+ /// Borrowed until the next failing call.
+ ///

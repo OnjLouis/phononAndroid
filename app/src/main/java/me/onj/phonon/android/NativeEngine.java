@@ -27,8 +27,11 @@ final class NativeEngine implements AutoCloseable {
     boolean speak(String text, VoiceCatalog.Entry voice, int rate, int pitch, PauseLength pause,
                   AudioSink sink, MarkerSink markers) {
         String name = voice.importFile() == null ? voice.modelName() : "_phonon_import";
+        float speed = scale(rate, FastReadProfile.MAX_ANDROID_RATE);
+        boolean fast = FastReadProfile.applies(speed, voice, text.length());
         return render(handle, utf8(text), utf8(voice.engineLanguage()), utf8(name),
-                scale(rate, 3f), scale(pitch, 2f), pause.nativeMode, sink, markers);
+                fast ? FastReadProfile.FREYA_SONIC_RATE : speed, scale(pitch, 2f),
+                pause.nativeMode, sink, markers, fast ? FastReadProfile.MODEL_DELTA : 0f);
     }
 
     boolean prepareVoice(VoiceCatalog.Entry voice) {
@@ -56,6 +59,7 @@ final class NativeEngine implements AutoCloseable {
     private static native long open(byte[] path);
     private static native boolean registerImport(long handle, byte[] path);
     private static native boolean render(long handle, byte[] text, byte[] lang, byte[] voice,
-                                         float speed, float pitch, int pause, AudioSink sink, MarkerSink markers);
+                                         float speed, float pitch, int pause, AudioSink sink, MarkerSink markers,
+                                         float durationDelta);
     private static native void dispose(long handle);
 }
