@@ -5,6 +5,11 @@ voices in English, French, German, Spanish and Portuguese. English character
 voices are included. It uses Android's speaking rate and pitch controls;
 100% is normal speed and faster requests can reach up to three times normal.
 
+## What's new in 2.0.4
+
+Arabic speech now names hamza above alif when the character is read on its
+own. Ordinary Arabic words are unchanged.
+
 ## What's new in 2.0.3
 
 Five new built-in English voices: Reuben and Tilly (UK), and Sterling,
