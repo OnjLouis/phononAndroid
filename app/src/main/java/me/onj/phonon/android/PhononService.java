@@ -176,14 +176,14 @@ public final class PhononService extends TextToSpeechService {
                         && WordHighlight.compatible(request.getSpeechRate(), request.getPitch(), pause == PauseLength.DEFAULT)
                         && BootStorage.unlocked(this)
                         && getSharedPreferences("phonon", MODE_PRIVATE).getBoolean(WordHighlight.KEY, false);
-                var prompt = ControlPrompt.prepare(original, selected.locale(), highlight);
+                var prompt = SpeechPrompt.prepare(original, selected.locale(), highlight);
                 NativeEngine.MarkerSink markers = null;
                 if (highlight && prompt.text().length() <= WordHighlight.MAX_TEXT_LENGTH) {
                     WordHighlight ranges = new WordHighlight(original);
                     markers = (frame, start, end) -> {
                         if (destroyed || token != generation.get()) return false;
-                        start = prompt.sourceOffset(start);
-                        end = prompt.sourceOffset(end);
+                        start = prompt.sourceStart(start);
+                        end = prompt.sourceEnd(end);
                         if (ranges.accept(frame, start, end)) callback.rangeStart(frame, start, end);
                         return true;
                     };

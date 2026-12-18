@@ -5,10 +5,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
-final class ControlPrompt {
+final class SpeechPrompt {
     private static final String SPOKEN = "Control";
-    private static final String HAMZA_ABOVE_ALIF_NAME =
-            "\u0647\u064e\u0645\u0652\u0632\u064e\u0629 \u0641\u064e\u0648\u0652\u0642\u064e \u0627\u0644\u0623\u064e\u0644\u0650\u0641!";
     private static final String WHITESPACE = "\\s\\p{Z}\\u0085";
     private static final Pattern ABBREVIATION = Pattern.compile(
             "(?<![^" + WHITESPACE + "])[\\[(]?(ctrl)[\\])]?[.,;:!?]?(?![^" + WHITESPACE
@@ -17,14 +15,17 @@ final class ControlPrompt {
     record Edit(int outputStart, int sourceLength, int outputLength) {}
 
     record Result(String text, List<Edit> edits) {
-        int sourceOffset(int outputOffset) {
+        int sourceStart(int outputOffset) { return sourceOffset(outputOffset, false); }
+        int sourceEnd(int outputOffset) { return sourceOffset(outputOffset, true); }
+
+        private int sourceOffset(int outputOffset, boolean end) {
             int added = 0;
             for (Edit edit : edits) {
                 int offset = outputOffset - edit.outputStart();
                 if (offset < 0) break;
-                // Native markers refer to the expanded text; Android expects the original UTF-16 offsets.
-                if (offset <= edit.outputLength()) {
-                    return edit.outputStart() - added + offset * edit.sourceLength() / edit.outputLength();
+                if (offset < edit.outputLength()) {
+                    // A named character can generate several words, none of which maps to part of the glyph.
+                    return edit.outputStart() - added + (end && offset != 0 ? edit.sourceLength() : 0);
                 }
                 added += edit.outputLength() - edit.sourceLength();
             }
@@ -33,9 +34,10 @@ final class ControlPrompt {
     }
 
     static Result prepare(String text, Locale locale, boolean trackOffsets) {
-        if ("ar".equals(locale.getLanguage()) && ("\u0623".equals(text) || "\u0627\u0654".equals(text))) {
-            List<Edit> edits = trackOffsets ? List.of(new Edit(0, text.length(), HAMZA_ABOVE_ALIF_NAME.length())) : List.of();
-            return new Result(HAMZA_ABOVE_ALIF_NAME, edits);
+        String spelling = SpellingPrompts.name(text, locale);
+        if (spelling != null) {
+            List<Edit> edits = trackOffsets ? List.of(new Edit(0, text.length(), spelling.length())) : List.of();
+            return new Result(spelling, edits);
         }
         if (!"en".equals(locale.getLanguage())) return new Result(text, List.of());
         var matches = ABBREVIATION.matcher(text);
@@ -52,5 +54,5 @@ final class ControlPrompt {
         return new Result(speech.append(text, end, text.length()).toString(), edits);
     }
 
-    private ControlPrompt() {}
+    private SpeechPrompt() {}
 }

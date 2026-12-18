@@ -5,6 +5,14 @@ voices in English, French, German, Spanish and Portuguese. English character
 voices are included. It uses Android's speaking rate and pitch controls;
 100% is normal speed and faster requests can reach up to three times normal.
 
+## What's new in 2.0.6
+
+Improved how TalkBack and other apps read individual letters and digits in
+all 15 supported languages. This includes Polish accented letters and
+digits. Words and numbers read as part of a passage are unchanged. Thanks to
+[Hubert Meyer](https://github.com/OnjLouis/phononNVDA/issues/10) for testing
+the Polish pronunciations.
+
 ## What's new in 2.0.5
 
 Long passages read by the built-in Freya voice at 300% are less likely to
