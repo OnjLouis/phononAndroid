@@ -14,6 +14,18 @@ public final class SpeechPromptTests {
         }
         String prose = "\u0623\u0633\u062a\u0627\u0630 \u0623";
         check(SpeechPrompt.prepare(prose, arabic, true).text().equals(prose), "Arabic prose");
+        String[][] forms = {
+                {"\u0629", "\u062a\u064e\u0627\u0621\u0652 \u0645\u064e\u0631\u0652\u0628\u064f\u0648\u0637\u064e\u0629!"},
+                {"\u0649", "\u0623\u064e\u0644\u0650\u0641\u0652 \u0645\u064e\u0642\u0652\u0635\u064f\u0648\u0631\u064e\u0629!"}
+        };
+        for (String[] form : forms) {
+            expect(form[0], arabic, form[1]);
+            expect(form[0], Locale.ENGLISH, form[0]);
+            String word = "\u0645\u0639" + form[0];
+            expect(word, arabic, word);
+            var marker = SpeechPrompt.prepare(form[0], arabic, true);
+            check(marker.sourceStart(0) == 0 && marker.sourceEnd(form[1].length()) == 1, "Original letter range");
+        }
         var ctrl = SpeechPrompt.prepare("Press Ctrl now", Locale.ENGLISH, true);
         check(ctrl.text().equals("Press Control now") && ctrl.sourceEnd(13) == 10, "Existing Ctrl mapping");
         check(ctrl.sourceStart(14) == 11 && ctrl.sourceEnd(17) == 14, "Following word mapping");

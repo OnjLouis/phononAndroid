@@ -5,6 +5,14 @@ voices in English, French, German, Spanish and Portuguese. English character
 voices are included. It uses Android's speaking rate and pitch controls;
 100% is normal speed and faster requests can reach up to three times normal.
 
+## What's new in 2.0.7
+
+Clearer English numbers and 24-hour times. UK English voices now say
+"one hundred and five", and US English voices keep "one hundred five".
+Word highlighting still follows the original number in compatible reading
+apps. Selected English pronunciations and Arabic character echo also improve.
+No new voice downloads are required.
+
 ## What's new in 2.0.6
 
 Improved how TalkBack and other apps read individual letters and digits in
@@ -146,7 +154,11 @@ Apply `native/ptts-normalization-0.8.2.patch` to backport Gradium's updated
 text rules while preserving UK sterling handling, the model and the
 Android word-highlighting interface.
 
-Apply `native/ptts-android-fast-reading.patch` last. It keeps separate
+Apply `native/ptts-android-fast-reading.patch` next. It keeps separate
 prepared voice states for normal and fast reading in the same bounded cache.
+Apply `native/ptts-english-reading.patch` after the existing patches for
+the English reading update, followed by `native/ptts-british-english.patch`.
+Keep normalization inside the Rust runtime so the timing API can still
+align its ranges with the caller's original text.
 Link the JNI bridge with the patched runtime and Android's log library
 (`-llog`). Use `-Wl,--no-undefined` to catch missing dependencies before packaging.

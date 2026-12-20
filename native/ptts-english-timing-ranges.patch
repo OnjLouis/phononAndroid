@@ -1,0 +1,193 @@
+diff --git a/ptts-ffi/src/cpu.rs b/ptts-ffi/src/cpu.rs
+index 6a93bf7..841da1a 100644
+--- a/ptts-ffi/src/cpu.rs
++++ b/ptts-ffi/src/cpu.rs
+@@ -150,18 +150,23 @@ impl Engine {
+         } else {
+             Vec::new()
+         };
++        let (normalized, alignment) = if timed {
++            self.normalize.apply_aligned(text)
++        } else {
++            (self.normalize.apply(text), None)
++        };
+         let opts = SpeechOptions {
+             voice: self.voice.clone(),
+             temperature: self.temperature,
+             seed: self.seed,
+             timings: timed,
+-            timing_source: timed.then(|| text.to_owned()),
++            timing_source: timed.then(|| alignment.as_ref().map_or(text, |a| &a.text).to_owned()),
+             ..Default::default()
+         };
+-        let text = self.normalize.apply(text);
+-        let mut stream = self.synth.stream_with(&text, &opts).map_err(|e| e.to_string())?;
++        let mut stream = self.synth.stream_with(&normalized, &opts).map_err(|e| e.to_string())?;
+         let (mut samples, mut ttfa) = (0, None);
+         let mut sent = 0;
++        let mut last_span = None;
+         // Dropping the stream on an early return stops generation.
+         'speech: while let Some(pcm) = stream.next() {
+             let pcm = pcm.map_err(|e| e.to_string())?;
+@@ -172,12 +177,22 @@ impl Engine {
+                 let words = stream.word_timings();
+                 for word in &words[sent..] {
+                     let frames = (word.from * stream.sample_rate() as f32).round() as u32;
+-                    if let (Some(start), Some(end)) =
+-                        (utf16_offsets.get(word.start), utf16_offsets.get(word.end))
+-                        && !marker(frames, *start, *end)
+-                    {
++                    let span = if let Some(alignment) = &alignment {
++                        alignment.original_span(word.start, word.end)
++                    } else {
++                        Some((word.start, word.end))
++                    };
++                    let Some((start, end)) = span else { continue };
++                    let (Some(&start), Some(&end)) = (utf16_offsets.get(start), utf16_offsets.get(end))
++                        else { continue };
++                    // All words produced from one number highlight the same original range.
++                    if last_span == Some((start, end)) {
++                        continue;
++                    }
++                    if !marker(frames, start, end) {
+                         break 'speech;
+                     }
++                    last_span = Some((start, end));
+                 }
+                 sent = words.len();
+             }
+diff --git a/ptts/src/preprocess.rs b/ptts/src/preprocess.rs
+index 936109d..ad85481 100644
+--- a/ptts/src/preprocess.rs
++++ b/ptts/src/preprocess.rs
+@@ -16,6 +16,21 @@ mod rewrite;
+ 
+ pub use rewrite::{Rules, rewrite_word};
+ 
++/// Text to align with the model and the corresponding original scalar ranges.
++pub struct AlignmentSource {
++    pub text: String,
++    offsets: Vec<std::ops::Range<usize>>,
++}
++
++impl AlignmentSource {
++    pub fn original_span(&self, start: usize, end: usize) -> Option<(usize, usize)> {
++        if start >= end {
++            return None;
++        }
++        Some((self.offsets.get(start)?.start, self.offsets.get(end - 1)?.end))
++    }
++}
++
+ /// Spoken forms of the punctuation characters that are read aloud rather than dropped: `@`, `+`
+ /// and `=` anywhere in the text, and the separators inside emails, URLs and codes.
+ #[derive(Debug, Clone)]
+@@ -918,6 +933,40 @@ impl Normalize {
+             Some(lang) => std::borrow::Cow::Owned(normalize_text(text, lang, self.rules)),
+         }
+     }
++
++    /// Preserve the source positions of local English pronunciation rewrites for timed speech.
++    pub fn apply_aligned(self, text: &str) -> (std::borrow::Cow<'_, str>, Option<AlignmentSource>) {
++        if self.lang != Some(Lang::En) {
++            return (self.apply(text), None);
++        }
++        let mut offsets = Vec::new();
++        let (mut copied, mut original) = (0, 0);
++        let prompt = english_reading::rewrite_with(
++            text, self.rules.has("numbers"), self.rules.has("abbreviations"),
++            self.rules.uses_british_english(), |start, end, length| {
++                for _ in text[copied..start].chars() {
++                    offsets.push(original..original + 1);
++                    original += 1;
++                }
++                let next = original + text[start..end].chars().count();
++                offsets.extend(std::iter::repeat_n(original..next, length));
++                original = next;
++                copied = end;
++            },
++        );
++        let normalized = normalize_after_english(&prompt, Lang::En, self.rules);
++        let source = match prompt {
++            std::borrow::Cow::Borrowed(_) => None,
++            std::borrow::Cow::Owned(text_prompt) => {
++                for _ in text[copied..].chars() {
++                    offsets.push(original..original + 1);
++                    original += 1;
++                }
++                Some(AlignmentSource { text: text_prompt, offsets })
++            }
++        };
++        (std::borrow::Cow::Owned(normalized), source)
++    }
+ }
+ 
+ /// Normalizes as `lang`, with the default rewrite rules: what [`Normalize::for_lang`] makes.
+@@ -1292,7 +1341,10 @@ pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
+     let english = (lang == Lang::En)
+         .then(|| english_reading::rewrite(input, rules.has("numbers"), rules.has("abbreviations"),
+                                           rules.uses_british_english()));
+-    let input = english.as_deref().unwrap_or(input);
++    normalize_after_english(english.as_deref().unwrap_or(input), lang, rules)
++}
++
++fn normalize_after_english(input: &str, lang: Lang, rules: Rules) -> String {
+     let per = (lang == Lang::Ja && rules.has("numbers")).then(|| japanese_per(input)).flatten();
+     let input = per.as_deref().unwrap_or(input);
+     let units = (lang == Lang::Ja && rules.has("numbers")).then(|| japanese_units(input)).flatten();
+@@ -2520,6 +2572,29 @@ mod tests {
+ 
+     /// Opting out has to hand the text through untouched, and without
+     /// allocating: `apply` runs on every request.
++    #[test]
++    fn alignment_preserves_original_numbers_and_neighbours() {
++        let policy: Normalize = "en-GB".parse().unwrap();
++        let source = "\u{1f642} about 105 birds, at 13:25.";
++        let (normalized, alignment) = policy.apply_aligned(source);
++        assert_eq!(normalized, policy.apply(source));
++        let alignment = alignment.expect("English rewrites need source ranges");
++        for (word, original) in [
++            ("hundred", "105"), ("five", "105"), ("birds", "birds"),
++            ("thirteen", "13:25"), ("twenty-five", "13:25"),
++        ] {
++            let position = alignment.text.find(word).unwrap();
++            let start = alignment.text[..position].chars().count();
++            let end = start + word.chars().count();
++            let (start, end) = alignment.original_span(start, end).unwrap();
++            assert_eq!(source.chars().skip(start).take(end - start).collect::<String>(), original);
++        }
++        let us: Normalize = "en-US".parse().unwrap();
++        assert!(us.apply_aligned("105").1.is_none());
++        assert!(Normalize::for_lang(Lang::De).apply_aligned("13:25").1.is_none());
++        assert!(alignment.original_span(14, 12).is_none());
++    }
++
+     #[test]
+     fn apply_follows_the_policy() {
+         use std::borrow::Cow;
+diff --git a/ptts/src/preprocess/english_reading.rs b/ptts/src/preprocess/english_reading.rs
+index e280348..3e73108 100644
+--- a/ptts/src/preprocess/english_reading.rs
++++ b/ptts/src/preprocess/english_reading.rs
+@@ -112,6 +112,13 @@ fn large_quantity(body: &str, whole: bool, previous: &str, before: &str, next: &
+ }
+ 
+ pub(super) fn rewrite(input: &str, numbers: bool, words: bool, british: bool) -> Cow<'_, str> {
++    rewrite_with(input, numbers, words, british, |_, _, _| {})
++}
++
++pub(super) fn rewrite_with(
++    input: &str, numbers: bool, words: bool, british: bool,
++    mut replaced: impl FnMut(usize, usize, usize),
++) -> Cow<'_, str> {
+     if !numbers && !words {
+         return Cow::Borrowed(input);
+     }
+@@ -145,6 +152,7 @@ pub(super) fn rewrite(input: &str, numbers: bool, words: bool, british: bool) ->
+                 output.push_str(&input[copied..start]);
+                 output.push_str(&replacement);
+                 copied = start + body.len();
++                replaced(start, copied, replacement.chars().count());
+             }
+             before = previous;
+             previous = token;

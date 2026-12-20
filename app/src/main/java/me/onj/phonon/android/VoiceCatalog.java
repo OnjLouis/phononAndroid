@@ -33,7 +33,10 @@ final class VoiceCatalog {
             this(id, name, modelName, locale, character, importFile, null);
         }
         String language() { return locale.getLanguage(); }
-        String engineLanguage() { return pack == null ? language() : pack.code(); }
+        String engineLanguage() {
+            if (pack != null) return pack.code();
+            return language().equals("en") && locale.getCountry().equals("GB") ? "en-gb" : language();
+        }
     }
     private static List<Entry> stock;
     private static List<Entry> installed;
