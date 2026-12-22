@@ -5,6 +5,17 @@ voices in English, French, German, Spanish and Portuguese. English character
 voices are included. It uses Android's speaking rate and pitch controls;
 100% is normal speed and faster requests can reach up to three times normal.
 
+## App support and voice requests
+
+Think of this app as the shopkeeper and Gradium as the maker. We make
+Gradium's voices available on this platform and help when they don't work
+here. Gradium makes the speech models and decides what to add to them.
+
+- Report problems with installation, downloads, accessibility, voice imports,
+  or playback in [this app's GitHub issues](https://github.com/OnjLouis/phononAndroid/issues).
+- Request new voices, languages, or expressive and emotional speaking styles
+  through [Gradium's Phonon feedback form](https://gradium.ai/feedback?product=on-device-tts&type=improvement).
+
 ## What's new in 2.0.7
 
 Clearer English numbers and 24-hour times. UK English voices now say
