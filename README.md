@@ -5,6 +5,29 @@ voices in English, French, German, Spanish and Portuguese. English character
 voices are included. It uses Android's speaking rate and pitch controls;
 100% is normal speed and faster requests can reach up to three times normal.
 
+## App support and voice requests
+
+Think of this app as the shopkeeper and Gradium as the maker. We make
+Gradium's voices available on this platform and help when they don't work
+here. Gradium makes the speech models and decides what to add to them.
+
+- Report problems with installation, downloads, accessibility, voice imports,
+  or playback in [this app's GitHub issues](https://github.com/OnjLouis/phononAndroid/issues).
+- Request new voices, languages, or expressive and emotional speaking styles
+  through [Gradium's Phonon feedback form](https://gradium.ai/feedback?product=on-device-tts&type=improvement).
+
+## What's new in 2.0.8
+
+Added **Reading fallback voice** for mixed-language speech. With a language
+and voice selected, Phonon can switch when Android sends language tags or
+the other language uses a distinct script. It does not guess which language
+an untagged passage uses when both languages share a script. The setting is
+off by default and does not change TalkBack's selected engine.
+
+UK English also says "and" in numbers such as 356 and 2026 in ordinary
+sentences. US English is unchanged. Phonon announces preparation status
+changes without repeating progress updates.
+
 ## What's new in 2.0.7
 
 Clearer English numbers and 24-hour times. UK English voices now say
@@ -157,8 +180,25 @@ Android word-highlighting interface.
 Apply `native/ptts-android-fast-reading.patch` next. It keeps separate
 prepared voice states for normal and fast reading in the same bounded cache.
 Apply `native/ptts-english-reading.patch` after the existing patches for
-the English reading update, followed by `native/ptts-british-english.patch`.
+the English reading update, followed by `native/ptts-british-english.patch`,
+`native/ptts-english-cardinals.patch` and `native/ptts-english-timing-ranges.patch`.
+Then apply `native/ptts-upstream-english-482.patch` followed by
+`native/ptts-upstream-english-482-order.patch` for the English text rules from
+[Gradium PR 482](https://github.com/gradium-ai/xn-ptts/pull/482)
+(MIT OR Apache-2.0).
 Keep normalization inside the Rust runtime so the timing API can still
 align its ranges with the caller's original text.
 Link the JNI bridge with the patched runtime and Android's log library
 (`-llog`). Use `-Wl,--no-undefined` to catch missing dependencies before packaging.
+
+
+## Changelog
+
+### 2.0.9
+
+- Adds a reading fallback for one installed language and announces when
+  voice preparation finishes without repeating an unchanged status.
+- Opens saved voice files directly from a file manager or the Share menu.
+- Includes the updated English text rules and retained Arabic spelling fixes.
+  The settings and Help explain how reading fallback and the preferred
+  TalkBack voice differ.

@@ -15,15 +15,18 @@ import android.speech.tts.Voice;
 import android.util.Log;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 public final class PhononService extends TextToSpeechService {
     private final AtomicLong generation = new AtomicLong();
     private final Object engineLock = new Object();
-    private NativeEngine engine;
+    private final Map<File, NativeEngine> engines = new HashMap<>(2);
     private File stockPath;
     private File activePath;
     private boolean unlockedPrepared;
@@ -56,14 +59,36 @@ public final class PhononService extends TextToSpeechService {
         }
     }
 
-    private NativeEngine activate(File path) throws java.io.IOException {
-        if (engine != null && path.equals(activePath)) return engine;
-        if (engine != null) engine.close();
-        engine = null;
-        activePath = null;
-        engine = new NativeEngine(path.getPath());
+    private NativeEngine activate(File path) throws IOException {
+        if (!path.equals(activePath)) retainEngines(path, null);
+        NativeEngine engine = openEngine(path);
         activePath = path;
         return engine;
+    }
+
+    private NativeEngine openEngine(File path) throws IOException {
+        NativeEngine cached = engines.get(path);
+        if (cached != null) return cached;
+        NativeEngine engine = new NativeEngine(path.getPath());
+        engines.put(path, engine);
+        return engine;
+    }
+
+    private void retainEngines(File primary, File fallback) {
+        var iterator = engines.entrySet().iterator();
+        while (iterator.hasNext()) {
+            var entry = iterator.next();
+            if (entry.getKey().equals(primary) || entry.getKey().equals(fallback)) continue;
+            entry.getValue().close();
+            iterator.remove();
+        }
+    }
+
+    private File modelPath(VoiceCatalog.Entry voice) {
+        if (voice.pack() == null) return stockPath;
+        if (!BootStorage.unlocked(this)) return null;
+        var path = LanguagePacks.installed(LanguagePackJobs.root(this), voice.pack());
+        return path == null ? null : path.toFile();
     }
 
     @Override protected String[] onGetLanguage() {
@@ -143,13 +168,10 @@ public final class PhononService extends TextToSpeechService {
                 if (destroyed || token != generation.get()) return;
                 NativeEngine active = null;
                 if (voice.pack() != null && BootStorage.unlocked(this)) {
-                    var root = LanguagePackJobs.root(this);
-                    var expected = root.resolve(voice.pack().directory()).toFile();
-                    var path = expected.equals(activePath) && expected.isDirectory() ? expected.toPath()
-                            : LanguagePacks.installed(root, voice.pack());
+                    File path = modelPath(voice);
                     if (path != null) {
-                        try { active = activate(path.toFile()); }
-                        catch (java.io.IOException failure) {
+                        try { active = activate(path); }
+                        catch (IOException failure) {
                             Log.w("Phonon", "Optional model unavailable; using a built-in voice", failure);
                         }
                     }
@@ -176,29 +198,32 @@ public final class PhononService extends TextToSpeechService {
                         && WordHighlight.compatible(request.getSpeechRate(), request.getPitch(), pause == PauseLength.DEFAULT)
                         && BootStorage.unlocked(this)
                         && getSharedPreferences("phonon", MODE_PRIVATE).getBoolean(WordHighlight.KEY, false);
-                var prompt = SpeechPrompt.prepare(original, selected.locale(), highlight);
-                NativeEngine.MarkerSink markers = null;
-                if (highlight && prompt.text().length() <= WordHighlight.MAX_TEXT_LENGTH) {
-                    WordHighlight ranges = new WordHighlight(original);
-                    markers = (frame, start, end) -> {
-                        if (destroyed || token != generation.get()) return false;
-                        start = prompt.sourceStart(start);
-                        end = prompt.sourceEnd(end);
-                        if (ranges.accept(frame, start, end)) callback.rangeStart(frame, start, end);
-                        return true;
-                    };
-                }
-                boolean ok = original.trim().isEmpty() || active.speak(prompt.text(), selected,
-                        request.getSpeechRate(), request.getPitch(), pause, (pcm, length) -> {
-                            int max = callback.getMaxBufferSize() & ~1;
-                            if (max == 0 || destroyed || token != generation.get()) return false;
-                            if (boostVolume) VolumeBoost.apply(pcm, length);
-                            for (int offset = 0; offset < length; offset += max) {
-                                if (token != generation.get()
-                                        || callback.audioAvailable(pcm, offset, Math.min(max, length - offset)) != SUCCESS) return false;
+                var readingVoice = draftToken == null ? readingFallback(selected) : null;
+                File readingPath = readingVoice == null ? null : modelPath(readingVoice);
+                retainEngines(activePath, readingPath);
+                var audio = new RequestAudio(request, callback, token, pause, boostVolume,
+                        highlight ? new WordHighlight(original) : null);
+                boolean ok = true;
+                if (!original.trim().isEmpty()) {
+                    var runs = ReadingFallback.runs(original, selected.language(),
+                            readingPath != null ? readingVoice.language() : "",
+                            readingPath != null ? languageSpans(text) : java.util.List.of());
+                    for (var run : runs) {
+                        if (destroyed || token != generation.get()) return;
+                        if (run.usesFallback() && readingPath != null) {
+                            NativeEngine alternate = null;
+                            try { alternate = openEngine(readingPath); }
+                            catch (IOException failure) { Log.w("Phonon", "Could not load the reading fallback model"); }
+                            if (alternate != null && alternate.prepareVoice(readingVoice)) {
+                                int before = audio.frames;
+                                if (audio.render(run, alternate, readingVoice)) continue;
+                                if (audio.stopped || audio.frames != before) { ok = false; break; }
                             }
-                            return true;
-                        }, markers);
+                            readingPath = null;
+                        }
+                        if (!audio.render(run, active, selected)) { ok = false; break; }
+                    }
+                }
                 if (token != generation.get() || destroyed) return;
                 if (ok) callback.done(); else callback.error();
             } catch (Exception | LinkageError error) {
@@ -210,13 +235,92 @@ public final class PhononService extends TextToSpeechService {
         }
     }
 
+    private VoiceCatalog.Entry readingFallback(VoiceCatalog.Entry primary) {
+        if (!BootStorage.unlocked(this)) return null;
+        String id = getSharedPreferences("phonon", MODE_PRIVATE).getString(ReadingFallback.KEY, "");
+        if (id.isEmpty()) return null;
+        var voice = VoiceCatalog.named(this, id);
+        return voice != null && ReadingFallback.supports(primary.language(), voice.language()) ? voice : null;
+    }
+
+    private static java.util.List<ReadingFallback.LanguageSpan> languageSpans(CharSequence text) {
+        if (!(text instanceof android.text.Spanned styled)) return java.util.List.of();
+        var tags = new java.util.ArrayList<ReadingFallback.LanguageSpan>();
+        for (int start = 0; start < styled.length();) {
+            int end = styled.nextSpanTransition(start, styled.length(), android.text.style.LocaleSpan.class);
+            android.text.style.LocaleSpan mostSpecific = null;
+            int size = Integer.MAX_VALUE;
+            for (var span : styled.getSpans(start, end, android.text.style.LocaleSpan.class)) {
+                int length = styled.getSpanEnd(span) - styled.getSpanStart(span);
+                if (length > 0 && length < size && span.getLocale() != null) {
+                    size = length;
+                    mostSpecific = span;
+                }
+            }
+            if (mostSpecific != null) {
+                tags.add(new ReadingFallback.LanguageSpan(start, end, mostSpecific.getLocale().toLanguageTag()));
+            }
+            start = end;
+        }
+        return tags;
+    }
+
+    private final class RequestAudio {
+        private final SynthesisRequest request;
+        private final SynthesisCallback callback;
+        private final long token;
+        private final PauseLength pause;
+        private final boolean boost;
+        private final WordHighlight ranges;
+        private int frames;
+        private boolean stopped;
+
+        RequestAudio(SynthesisRequest request, SynthesisCallback callback, long token, PauseLength pause,
+                     boolean boost, WordHighlight ranges) {
+            this.request = request;
+            this.callback = callback;
+            this.token = token;
+            this.pause = pause;
+            this.boost = boost;
+            this.ranges = ranges;
+        }
+
+        boolean render(ReadingFallback.Run run, NativeEngine engine, VoiceCatalog.Entry voice) {
+            var prompt = SpeechPrompt.prepare(run.text(), voice.locale(), ranges != null);
+            int startFrame = frames;
+            NativeEngine.MarkerSink markers = ranges == null || prompt.text().length() > WordHighlight.MAX_TEXT_LENGTH
+                    ? null : (frame, start, end) -> {
+                        if (destroyed || token != generation.get()) return false;
+                        start = run.offset() + prompt.sourceStart(start);
+                        end = run.offset() + prompt.sourceEnd(end);
+                        if (ranges.accept(startFrame + frame, start, end)) callback.rangeStart(startFrame + frame, start, end);
+                        return true;
+                    };
+            return engine.speak(prompt.text(), voice, request.getSpeechRate(), request.getPitch(), pause, this::audio, markers);
+        }
+
+        private boolean audio(byte[] pcm, int length) {
+            int max = callback.getMaxBufferSize() & ~1;
+            if (max == 0 || destroyed || token != generation.get()) { stopped = true; return false; }
+            if (boost) VolumeBoost.apply(pcm, length);
+            for (int offset = 0; offset < length; offset += max) {
+                int bytes = Math.min(max, length - offset);
+                if (token != generation.get() || callback.audioAvailable(pcm, offset, bytes) != SUCCESS) {
+                    stopped = true;
+                    return false;
+                }
+                frames += bytes / 2;
+            }
+            return true;
+        }
+    }
+
     @Override public void onDestroy() {
         destroyed = true;
         onStop();
         new Thread(() -> {
             synchronized (engineLock) {
-                if (engine != null) engine.close();
-                engine = null;
+                retainEngines(null, null);
             }
         }, "Phonon shutdown").start();
         super.onDestroy();

@@ -135,7 +135,7 @@ index 936109d..ad85481 100644
      let per = (lang == Lang::Ja && rules.has("numbers")).then(|| japanese_per(input)).flatten();
      let input = per.as_deref().unwrap_or(input);
      let units = (lang == Lang::Ja && rules.has("numbers")).then(|| japanese_units(input)).flatten();
-@@ -2520,6 +2572,29 @@ mod tests {
+@@ -2520,6 +2572,38 @@ mod tests {
  
      /// Opting out has to hand the text through untouched, and without
      /// allocating: `apply` runs on every request.
@@ -157,7 +157,16 @@ index 936109d..ad85481 100644
 +            assert_eq!(source.chars().skip(start).take(end - start).collect::<String>(), original);
 +        }
 +        let us: Normalize = "en-US".parse().unwrap();
-+        assert!(us.apply_aligned("105").1.is_none());
++        let (american, aligned) = us.apply_aligned("105");
++        assert_eq!(american, "one hundred five");
++        let aligned = aligned.unwrap();
++        assert_eq!(aligned.original_span(4, 11), Some((0, 3)));
++        let source = "Week 52 of 2026, remaining days 9.";
++        let (_, aligned) = policy.apply_aligned(source);
++        let aligned = aligned.unwrap();
++        let start = aligned.text.find("thousand").unwrap();
++        let (from, to) = aligned.original_span(start, start + "thousand".len()).unwrap();
++        assert_eq!(&source[from..to], "2026");
 +        assert!(Normalize::for_lang(Lang::De).apply_aligned("13:25").1.is_none());
 +        assert!(alignment.original_span(14, 12).is_none());
 +    }
