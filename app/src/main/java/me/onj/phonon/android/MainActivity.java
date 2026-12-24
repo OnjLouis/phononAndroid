@@ -279,9 +279,9 @@ public final class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         LinearLayout page = paddedPage(scroll);
         helpSection(page, "What's new in " + BuildConfig.VERSION_NAME,
-                "UK English says 'and' in numbers such as 356 and 2026 in sentences. "
-                        + "Reading fallback can use a second voice for mixed-language text. "
-                        + "Phonon announces when voices are preparing and ready.");
+                "English voices distinguish scores from times, read fractions in context, "
+                        + "and spell out durations such as 1m 39s and units such as mAh and kWh. "
+                        + "Longer passages can build up a small audio buffer when speech starts slowly.");
         helpSection(page, "Use with TalkBack",
                 "Set Phonon as the preferred engine in Android text-to-speech settings. "
                         + "Choose a voice and tap Use this voice for system speech to use it in TalkBack. "

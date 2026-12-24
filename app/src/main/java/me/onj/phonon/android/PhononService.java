@@ -225,7 +225,7 @@ public final class PhononService extends TextToSpeechService {
                     }
                 }
                 if (token != generation.get() || destroyed) return;
-                if (ok) callback.done(); else callback.error();
+                if (ok && audio.finish()) callback.done(); else if (token == generation.get()) callback.error();
             } catch (Exception | LinkageError error) {
                 Log.w("Phonon", "Speech request failed", error);
                 if (token == generation.get() && !destroyed) callback.error();
@@ -266,12 +266,14 @@ public final class PhononService extends TextToSpeechService {
     }
 
     private final class RequestAudio {
+        private static final int MIN_BUFFERED_TEXT = 32;
         private final SynthesisRequest request;
         private final SynthesisCallback callback;
         private final long token;
         private final PauseLength pause;
         private final boolean boost;
         private final WordHighlight ranges;
+        private final SpeechLead lead;
         private int frames;
         private boolean stopped;
 
@@ -283,6 +285,13 @@ public final class PhononService extends TextToSpeechService {
             this.pause = pause;
             this.boost = boost;
             this.ranges = ranges;
+            this.lead = ranges == null && request.getCharSequenceText() != null
+                    && request.getCharSequenceText().length() >= MIN_BUFFERED_TEXT
+                    ? new SpeechLead(this::send) : null;
+        }
+
+        boolean finish() {
+            return lead == null || lead.finish();
         }
 
         boolean render(ReadingFallback.Run run, NativeEngine engine, VoiceCatalog.Entry voice) {
@@ -300,6 +309,12 @@ public final class PhononService extends TextToSpeechService {
         }
 
         private boolean audio(byte[] pcm, int length) {
+            if (destroyed || token != generation.get()) { stopped = true; return false; }
+            if (lead != null) return lead.push(pcm, length, android.os.SystemClock.elapsedRealtime());
+            return send(pcm, length);
+        }
+
+        private boolean send(byte[] pcm, int length) {
             int max = callback.getMaxBufferSize() & ~1;
             if (max == 0 || destroyed || token != generation.get()) { stopped = true; return false; }
             if (boost) VolumeBoost.apply(pcm, length);

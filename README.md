@@ -16,7 +16,15 @@ here. Gradium makes the speech models and decides what to add to them.
 - Request new voices, languages, or expressive and emotional speaking styles
   through [Gradium's Phonon feedback form](https://gradium.ai/feedback?product=on-device-tts&type=improvement).
 
-## What's new in 2.0.8
+## What's new in 2.0.10
+
+English voices now distinguish scores from times, read fractions in context
+and speak compact durations and energy units. For example, a score of 13:00
+reads as "thirteen to zero" and 1m 39s as "one minute thirty-nine seconds".
+When a longer request starts slowly, Phonon can buffer a little more speech
+before playback to reduce the risk of interruptions.
+
+## What's new in 2.0.9
 
 Added **Reading fallback voice** for mixed-language speech. With a language
 and voice selected, Phonon can switch when Android sends language tags or
@@ -186,6 +194,12 @@ Then apply `native/ptts-upstream-english-482.patch` followed by
 `native/ptts-upstream-english-482-order.patch` for the English text rules from
 [Gradium PR 482](https://github.com/gradium-ai/xn-ptts/pull/482)
 (MIT OR Apache-2.0).
+Then apply `native/ptts-upstream-english-487-489.patch` and
+`native/ptts-desktop-notation.patch` in that order. The first combines
+[Gradium PR 487](https://github.com/gradium-ai/xn-ptts/pull/487) and
+[PR 489](https://github.com/gradium-ai/xn-ptts/pull/489) (MIT OR Apache-2.0)
+with guards for identifiers and hyphens. The second preserves the original
+text ranges for multi-word readings, including durations.
 Keep normalization inside the Rust runtime so the timing API can still
 align its ranges with the caller's original text.
 Link the JNI bridge with the patched runtime and Android's log library
@@ -193,6 +207,13 @@ Link the JNI bridge with the patched runtime and Android's log library
 
 
 ## Changelog
+
+### 2.0.10
+
+- Improves English readings of times, dates, scores, fractions, durations,
+  measurements and identifiers.
+- Gives slow-starting passages a small playback buffer. Short requests
+  and word highlighting keep their existing timing.
 
 ### 2.0.9
 
