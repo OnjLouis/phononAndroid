@@ -3,15 +3,15 @@ package me.onj.phonon.android;
 import android.content.Context;
 
 enum PauseLength {
-    DEFAULT(0, "Default"),
-    SHORTER(1, "Shorter"),
-    LONGER(2, "Longer");
+    DEFAULT(0, R.string.pause_default),
+    SHORTER(1, R.string.shorter),
+    LONGER(2, R.string.longer);
 
     private static final String KEY = "pauseLength";
     final int nativeMode;
-    final String label;
+    final int label;
 
-    PauseLength(int nativeMode, String label) {
+    PauseLength(int nativeMode, int label) {
         this.nativeMode = nativeMode;
         this.label = label;
     }

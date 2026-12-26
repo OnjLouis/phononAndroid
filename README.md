@@ -16,6 +16,15 @@ here. Gradium makes the speech models and decides what to add to them.
 - Request new voices, languages, or expressive and emotional speaking styles
   through [Gradium's Phonon feedback form](https://gradium.ai/feedback?product=on-device-tts&type=improvement).
 
+## What's new in 2.0.11
+
+- Choose App language on the main screen to change menus and Help independently
+  of the speaking voice. The default follows Android.
+- All ten downloadable languages now read emoji names. Arabic spelling includes
+  vowel marks and the name of raa. Arabic and French pronunciation has improved.
+- Phonon keeps the two most recently used speech models ready for faster changes
+  between languages and releases the spare model when memory is low.
+
 ## What's new in 2.0.10
 
 English voices now distinguish scores from times, read fractions in context
@@ -200,6 +209,15 @@ Then apply `native/ptts-upstream-english-487-489.patch` and
 [PR 489](https://github.com/gradium-ai/xn-ptts/pull/489) (MIT OR Apache-2.0)
 with guards for identifiers and hyphens. The second preserves the original
 text ranges for multi-word readings, including durations.
+Apply `ptts-upstream-ar-fr-0.10.2.patch` after `ptts-desktop-notation.patch`.
+It ports Gradium's [Arabic names](https://github.com/gradium-ai/xn-ptts/pull/500)
+and [French readings](https://github.com/gradium-ai/xn-ptts/pull/508)
+[updates](https://github.com/gradium-ai/xn-ptts/pull/512) from xn-ptts
+0.10.2 (MIT OR Apache-2.0). Keep the existing runtime and model files.
+The Arabic rule names an isolated letter but leaves marked input intact
+for the screen reader's spelling prompts. Run the Arabic and French
+preprocessing tests as well as the existing English and language checks.
+
 Keep normalization inside the Rust runtime so the timing API can still
 align its ranges with the caller's original text.
 Link the JNI bridge with the patched runtime and Android's log library
@@ -223,3 +241,6 @@ Link the JNI bridge with the patched runtime and Android's log library
 - Includes the updated English text rules and retained Arabic spelling fixes.
   The settings and Help explain how reading fallback and the preferred
   TalkBack voice differ.
+
+Korean emoji names use Unicode CLDR 48 Korean TTS annotations and Unicode 17
+emoji sequences. See the bundled phonon-unicode-license.txt for terms.

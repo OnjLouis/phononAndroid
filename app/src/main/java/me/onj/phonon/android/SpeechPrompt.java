@@ -39,7 +39,7 @@ final class SpeechPrompt {
             List<Edit> edits = trackOffsets ? List.of(new Edit(0, text.length(), spelling.length())) : List.of();
             return new Result(spelling, edits);
         }
-        if (!"en".equals(locale.getLanguage())) return new Result(text, List.of());
+        if (!"en".equals(locale.getLanguage())) return KoreanEmoji.expand(text, trackOffsets, locale.getLanguage());
         var matches = ABBREVIATION.matcher(text);
         if (!matches.find()) return new Result(text, List.of());
         var speech = new StringBuilder(text.length());

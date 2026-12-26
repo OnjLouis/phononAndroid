@@ -2,7 +2,14 @@ package me.onj.phonon.android;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
+import android.os.Build;
+import android.os.LocaleList;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.LocaleSpan;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
@@ -40,6 +47,10 @@ import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
     private static final int PICK_VOICE = 110;
+    private static final String INTERFACE = "interfaceLanguage";
+    private static final String EDITED_SAMPLE = "editedSample";
+    private static final List<String> APP_LANGUAGES = List.of(
+            "ar", "de", "en", "es", "fi", "fr", "hi", "it", "ja", "ko", "nb", "nl", "pl", "pt", "sv");
     private static final String GRADIUM_URL = "https://gradium.ai/";
     private static final String SOFTWARE_URL = "https://onj.me/software/";
     private static final String AUTOPLAY = "playOnVoiceChange";
@@ -57,7 +68,7 @@ public final class MainActivity extends Activity {
     private Button resetSample;
     private Button pauseLength;
     private Button readingFallback;
-    private String preparationStatus = "Preparing voices...";
+    private String preparationStatus;
     private String announcedPreparationStatus;
     private Button manageVoices;
     private TextView status, systemVoice;
@@ -73,6 +84,19 @@ public final class MainActivity extends Activity {
     private boolean loadingVoiceFile;
     private AlertDialog voiceImportForm;
 
+    @Override protected void attachBaseContext(Context base) {
+        // On older phones localise only the activity, never the speech service.
+        if (Build.VERSION.SDK_INT < 33) {
+            String language = base.getSharedPreferences("interface", MODE_PRIVATE).getString(INTERFACE, "");
+            if (APP_LANGUAGES.contains(language)) {
+                Configuration config = new Configuration(base.getResources().getConfiguration());
+                config.setLocale(Locale.forLanguageTag(language));
+                base = base.createConfigurationContext(config);
+            }
+        }
+        super.attachBaseContext(base);
+    }
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         preferences = getSharedPreferences("phonon", MODE_PRIVATE);
@@ -87,7 +111,7 @@ public final class MainActivity extends Activity {
         frame.setOrientation(LinearLayout.VERTICAL);
         Toolbar toolbar = new Toolbar(this);
         toolbar.setTitle("Phonon");
-        MenuItem help = toolbar.getMenu().add("Help");
+        MenuItem help = toolbar.getMenu().add(getString(R.string.help));
         help.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
         help.setOnMenuItemClickListener(item -> { showHelp(); return true; });
         frame.addView(toolbar);
@@ -103,41 +127,45 @@ public final class MainActivity extends Activity {
             return insets;
         });
         heading(page, "Phonon " + BuildConfig.VERSION_NAME, 24);
+        preparationStatus = getString(R.string.preparing_voices_progress);
         status = heading(page, preparationStatus, 16);
         status.setAccessibilityHeading(false);
-        heading(page, "Voice", 20);
-        previousLanguage = button(page, "Previous language", () -> stepLanguage(-1));
-        languageButton = button(page, "Language", () -> chooseLanguage());
-        nextLanguage = button(page, "Next language", () -> stepLanguage(1));
-        previousVoice = button(page, "Previous voice", () -> stepVoice(-1));
-        voiceButton = button(page, "Voice", () -> chooseVoice());
-        nextVoice = button(page, "Next voice", () -> stepVoice(1));
-        button(page, "Use this voice for system speech", this::useForSystem);
+        Button appLanguage = button(page, getString(R.string.app_language_value, languageName(interfaceLocale())),
+                this::chooseAppLanguage);
+        appLanguage.setContentDescription(appLanguage.getText() + ". " + getString(R.string.app_language_hint));
+        heading(page, getString(R.string.voice), 20);
+        previousLanguage = button(page, getString(R.string.previous_language), () -> stepLanguage(-1));
+        languageButton = button(page, getString(R.string.language), () -> chooseLanguage());
+        nextLanguage = button(page, getString(R.string.next_language), () -> stepLanguage(1));
+        previousVoice = button(page, getString(R.string.previous_voice), () -> stepVoice(-1));
+        voiceButton = button(page, getString(R.string.voice), () -> chooseVoice());
+        nextVoice = button(page, getString(R.string.next_voice), () -> stepVoice(1));
+        button(page, getString(R.string.use_this_voice_for_system), this::useForSystem);
         systemVoice = heading(page, "", 16);
         systemVoice.setAccessibilityHeading(false);
         systemVoice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         refreshNames();
         refreshSystemVoice();
-        button(page, "Manage languages", () -> new ManageLanguagesDialog(this, this::watchPackChanges).show());
-        manageVoices = button(page, "Manage imported voices", this::manageImportedVoices);
+        button(page, getString(R.string.manage_languages), () -> new ManageLanguagesDialog(this, this::watchPackChanges).show());
+        manageVoices = button(page, getString(R.string.manage_imported_voices), this::manageImportedVoices);
         manageVoices.setEnabled(false);
-        readingFallback = button(page, "Reading fallback voice", this::chooseReadingFallback);
+        readingFallback = button(page, getString(R.string.fallback_button), this::chooseReadingFallback);
         refreshReadingFallback();
-        pauseLength = button(page, "Pause length: " + PauseLength.selected(this).label, this::choosePauseLength);
+        pauseLength = button(page, getString(R.string.pause_value, getString(PauseLength.selected(this).label)), this::choosePauseLength);
         CheckBox volumeBoost = new CheckBox(this);
-        volumeBoost.setText("Volume boost");
+        volumeBoost.setText(getString(R.string.volume_boost));
         volumeBoost.setChecked(preferences.getBoolean(VolumeBoost.KEY, false));
         volumeBoost.setOnCheckedChangeListener((view, checked) ->
                 preferences.edit().putBoolean(VolumeBoost.KEY, checked).apply());
         page.addView(volumeBoost);
-        heading(page, "Preview", 20);
+        heading(page, getString(R.string.preview), 20);
         CheckBox autoPlay = new CheckBox(this);
-        autoPlay.setText("Play when voice changes");
+        autoPlay.setText(getString(R.string.play_when_voice_changes));
         autoPlay.setChecked(preferences.getBoolean(AUTOPLAY, false));
         autoPlay.setOnCheckedChangeListener((view, checked) -> preferences.edit().putBoolean(AUTOPLAY, checked).apply());
         page.addView(autoPlay);
         text = new EditText(this);
-        text.setHint("Test text");
+        text.setHint(getString(R.string.test_text));
         preview = new PreviewSample(voice.language());
         text.setText(preview.reset());
         text.addTextChangedListener(new TextWatcher() {
@@ -153,34 +181,35 @@ public final class MainActivity extends Activity {
         text.setMinLines(3);
         text.setMaxLines(8);
         page.addView(text);
-        play = button(page, "Test Voice", this::speak);
-        resetSample = button(page, "Reset Sample", () -> {
+        play = button(page, getString(R.string.test_voice), this::speak);
+        resetSample = button(page, getString(R.string.reset_sample), () -> {
             stop();
             replaceSample(preview.reset());
             resetSample.setVisibility(View.GONE);
         });
         resetSample.setVisibility(View.GONE);
-        stop = button(page, "Stop", this::stop);
+        if (state != null && state.containsKey(EDITED_SAMPLE)) text.setText(state.getString(EDITED_SAMPLE));
+        stop = button(page, getString(R.string.stop), this::stop);
         play.setEnabled(false);
         stop.setEnabled(false);
-        heading(page, "System", 20);
-        button(page, "Open text-to-speech settings", this::openSpeechSettings);
+        heading(page, getString(R.string.system), 20);
+        button(page, getString(R.string.open_text_to_speech_settings), this::openSpeechSettings);
         CheckBox highlighting = new CheckBox(this);
-        highlighting.setText("Word highlighting (experimental)");
+        highlighting.setText(getString(R.string.word_highlighting_experimental));
         highlighting.setChecked(preferences.getBoolean(WordHighlight.KEY, false));
         highlighting.setOnCheckedChangeListener((view, checked) ->
                 preferences.edit().putBoolean(WordHighlight.KEY, checked).apply());
         page.addView(highlighting);
-        updates = button(page, "Check for updates", this::checkUpdates);
-        heading(page, "About", 20);
-        button(page, "Uses Gradium Phonon · gradium.ai", () -> openWebsite(GRADIUM_URL));
-        button(page, "Andre's software catalogue", () -> openWebsite(SOFTWARE_URL));
+        updates = button(page, getString(R.string.check_for_updates), this::checkUpdates);
+        heading(page, getString(R.string.about), 20);
+        button(page, getString(R.string.uses_gradium_phonon_gradium_ai), () -> openWebsite(GRADIUM_URL));
+        button(page, getString(R.string.andre_s_software_catalogue), () -> openWebsite(SOFTWARE_URL));
 
         tts = new TextToSpeech(this, result -> runOnUiThread(() -> {
             if (isDestroyed()) return;
             connected = result == TextToSpeech.SUCCESS;
             play.setEnabled(ready && connected);
-            if (!connected && ready) showStatus("Preview could not connect to Phonon. Reopen the app to try again.");
+            if (!connected && ready) showStatus(getString(R.string.preview_connection_error));
         }), getPackageName());
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override public void onStart(String id) { }
@@ -200,7 +229,7 @@ public final class MainActivity extends Activity {
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
-                    if (!isDestroyed()) setPreparationStatus("Could not prepare the voices. Check available storage and reopen Phonon.");
+                    if (!isDestroyed()) setPreparationStatus(getString(R.string.preparation_failure));
                 });
             }
         });
@@ -226,7 +255,7 @@ public final class MainActivity extends Activity {
             } else return;
         } catch (RuntimeException invalid) { uri = null; }
         if (uri == null || !"content".equals(uri.getScheme())) {
-            information("Choose one .safetensors voice file from Files.");
+            information(getString(R.string.file_from_files));
             return;
         }
         pendingVoiceFile = uri;
@@ -278,49 +307,20 @@ public final class MainActivity extends Activity {
     private void showHelp() {
         ScrollView scroll = new ScrollView(this);
         LinearLayout page = paddedPage(scroll);
-        helpSection(page, "What's new in " + BuildConfig.VERSION_NAME,
-                "English voices distinguish scores from times, read fractions in context, "
-                        + "and spell out durations such as 1m 39s and units such as mAh and kWh. "
-                        + "Longer passages can build up a small audio buffer when speech starts slowly.");
-        helpSection(page, "Use with TalkBack",
-                "Set Phonon as the preferred engine in Android text-to-speech settings. "
-                        + "Choose a voice and tap Use this voice for system speech to use it in TalkBack. "
-                        + "Previewing other voices does not change your system voice.");
-        helpSection(page, "Voices and controls",
-                "Phonon includes voices in English, French, German, Spanish and Portuguese. "
-                        + "Use Android text-to-speech settings for speaking rate and pitch. "
-                        + "Changing languages preserves your preview text. Tap Reset Sample for the built-in text. "
-                        + "Pause length adjusts quiet gaps in both previews and system speech. Default leaves those gaps unchanged.");
-        helpSection(page, "Reading fallback",
-                "Choose one language and voice, or leave it set to None. Phonon follows language tags when "
-                        + "the reading app supplies them and can switch between distinct scripts, such as English and Arabic. "
-                        + "It does not guess between untagged languages that share a script or change the preferred speech engine.");
-        helpSection(page, "Downloadable languages",
-                "Open Manage languages to see pack sizes. Installed languages appear first when you open the dialog. "
-                        + "Select individual packs or Select all, then choose Download selected or Remove selected. "
-                        + "Downloads continue when you close this dialog while the app is running. "
-                        + "Phonon announces when each pack is ready. Downloaded voices work offline. "
-                        + "Optional languages: Arabic, Dutch, Finnish, Hindi, Italian, Japanese, Korean, Norwegian Bokmal, Polish and Swedish.");
-        helpSection(page, "Word highlighting",
-                "Turn on Word highlighting (experimental), then select Phonon in a compatible reading app. "
-                        + "Use normal rate and pitch and leave Pause length at Default. "
-                        + "Word positions are estimates. Other settings and very long requests still speak without highlighting.");
-        helpSection(page, "Imported voices",
-                "Open a compatible .safetensors file with Phonon, share it to Phonon from Files, "
-                        + "or choose Add voice in Manage imported voices. "
-                        + "Preview the voice, enter a name and choose a supported spoken language. "
-                        + "Use Change language to correct an import later. Imports stay on this device; "
-                        + "they do not add new languages to the model. Removing the system voice returns to automatic selection.");
-        helpSection(page, "Privacy",
-                "Speech runs on your device. Phonon does not send text or audio to a server. "
-                        + "Language downloads and update checks contact GitHub. External links open in your browser.");
-        helpSection(page, "Credits and licence",
-                "Uses Gradium Phonon. Created by Andre Louis with development assistance from OpenAI Codex. "
-                        + "The multilingual model is licensed for non-commercial use. Third-party notices are included.");
+        helpSection(page, getString(R.string.whats_new, BuildConfig.VERSION_NAME), getString(R.string.help_current));
+        helpSection(page, getString(R.string.whats_new, "2.0.10"), getString(R.string.help_changes));
+        helpSection(page, getString(R.string.use_with_talkback), getString(R.string.help_talkback));
+        helpSection(page, getString(R.string.voices_and_controls), getString(R.string.help_controls));
+        helpSection(page, getString(R.string.reading_fallback), getString(R.string.help_fallback));
+        helpSection(page, getString(R.string.downloadable_languages), getString(R.string.help_packs));
+        helpSection(page, getString(R.string.word_highlighting), getString(R.string.help_highlighting));
+        helpSection(page, getString(R.string.imported_voices), getString(R.string.help_imports));
+        helpSection(page, getString(R.string.privacy), getString(R.string.help_privacy));
+        helpSection(page, getString(R.string.credits_and_licence), getString(R.string.help_credits));
         button(page, "Gradium · gradium.ai", () -> openWebsite(GRADIUM_URL));
-        button(page, "Phonon source and model information", () -> openWebsite("https://github.com/gradium-ai/xn-ptts"));
-        new AlertDialog.Builder(this).setTitle("Phonon Help").setView(scroll)
-                .setPositiveButton("Done", null).show();
+        button(page, getString(R.string.phonon_source_and_model_information), () -> openWebsite("https://github.com/gradium-ai/xn-ptts"));
+        new AlertDialog.Builder(this).setTitle(getString(R.string.phonon_help)).setView(scroll)
+                .setPositiveButton(getString(R.string.done), null).show();
     }
 
     private void helpSection(LinearLayout page, String title, String content) {
@@ -335,7 +335,7 @@ public final class MainActivity extends Activity {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(address)));
         } catch (android.content.ActivityNotFoundException e) {
-            information("No browser is available to open " + address);
+            information(getString(R.string.no_browser_is_available));
         }
     }
 
@@ -364,19 +364,25 @@ public final class MainActivity extends Activity {
         voices.addAll(VoiceCatalog.entries(this));
         groups.clear();
         for (VoiceCatalog.Entry entry : voices) {
-            groups.putIfAbsent(key(entry), entry.character() ? "English character voices" : entry.locale().getDisplayName());
+            groups.putIfAbsent(key(entry), entry.character() ? getString(R.string.english_character_voices) : entry.locale().getDisplayName(interfaceLocale()));
         }
+    }
+
+    private Locale interfaceLocale() {
+        return getResources().getConfiguration().getLocales().get(0);
     }
 
     private String readyStatus() {
         int count = (int) voices.stream().filter(e -> e.importFile() != null).count();
         int downloaded = (int) voices.stream().filter(e -> e.pack() != null).count();
         String names = String.join(", ", voices.stream().filter(e -> e.pack() != null)
-                .map(e -> e.pack().locale().getDisplayLanguage()).distinct().sorted(String.CASE_INSENSITIVE_ORDER)
+                .map(e -> e.pack().locale().getDisplayLanguage(interfaceLocale())).distinct().sorted(java.text.Collator.getInstance(interfaceLocale()))
                 .collect(java.util.stream.Collectors.toList()));
-        return "Ready: " + (voices.size() - count - downloaded) + " built-in voices, "
-                + count + (count == 1 ? " imported voice." : " imported voices.")
-                + (names.isEmpty() ? "" : " Downloaded languages: " + names + ".");
+        int stock = voices.size() - count - downloaded;
+        var number = java.text.NumberFormat.getIntegerInstance(interfaceLocale());
+        String counts = getResources().getQuantityString(R.plurals.builtin_count, stock, number.format(stock))
+                + ". " + getResources().getQuantityString(R.plurals.import_count, count, number.format(count)) + ".";
+        return getString(R.string.ready_value, counts) + (names.isEmpty() ? "" : " " + getString(R.string.downloaded_languages, names));
     }
 
     private void watchPackChanges() {
@@ -393,8 +399,9 @@ public final class MainActivity extends Activity {
             } else {
                 refreshNames();
                 if (ready && !stop.isEnabled()) {
-                    status.setText(hasWindowFocus() && !current.lastReady().isEmpty()
-                            ? current.lastReady() + " " + readyStatus() : readyStatus());
+                    String announcement = current.announcement(this);
+                    status.setText(hasWindowFocus() && !announcement.isEmpty()
+                            ? announcement + " " + readyStatus() : readyStatus());
                 }
             }
             refreshSystemVoice();
@@ -405,13 +412,13 @@ public final class MainActivity extends Activity {
     private void manageImportedVoices() {
         List<VoiceCatalog.Entry> imports = VoiceCatalog.importedEntries(this);
         var available = VoiceCatalog.importLocales(this);
-        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("Manage imported voices")
-                .setPositiveButton("Add voice", (d, which) -> pickVoiceFile())
-                .setNegativeButton("Done", null);
-        if (imports.isEmpty()) dialog.setMessage("No imported voices.");
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle(getString(R.string.manage_imported_voices))
+                .setPositiveButton(getString(R.string.add_voice), (d, which) -> pickVoiceFile())
+                .setNegativeButton(getString(R.string.done), null);
+        if (imports.isEmpty()) dialog.setMessage(getString(R.string.no_imported_voices));
         else {
-            String[] labels = imports.stream().map(e -> e.name() + ", " + e.locale().getDisplayName()
-                            + (available.contains(e.locale()) ? "" : ", language pack not installed"))
+            String[] labels = imports.stream().map(e -> available.contains(e.locale()) ? e.name() + ", " + e.locale().getDisplayName(interfaceLocale())
+                    : getString(R.string.unavailable_language, e.name() + ", " + e.locale().getDisplayName(interfaceLocale())))
                     .toArray(String[]::new);
             dialog.setItems(labels, (d, which) -> manageImportedVoice(imports.get(which)));
         }
@@ -420,8 +427,8 @@ public final class MainActivity extends Activity {
 
     private void manageImportedVoice(VoiceCatalog.Entry entry) {
         boolean playable = VoiceCatalog.named(this, entry.id()) != null;
-        String[] actions = playable ? new String[]{"Select for preview", "Change language", "Remove"}
-                : new String[]{"Change language", "Remove"};
+        String[] actions = playable ? new String[]{getString(R.string.select_for_preview), getString(R.string.change_language), getString(R.string.remove)}
+                : new String[]{getString(R.string.change_language), getString(R.string.remove)};
         new AlertDialog.Builder(this).setTitle(entry.name())
                 .setItems(actions, (d, which) -> {
                     switch (playable ? which : which + 1) {
@@ -430,7 +437,7 @@ public final class MainActivity extends Activity {
                         case 2 -> confirmVoiceRemoval(entry);
                     }
                 })
-                .setNegativeButton("Back", (d, which) -> manageImportedVoices()).show();
+                .setNegativeButton(getString(R.string.back), (d, which) -> manageImportedVoices()).show();
     }
 
     private void editImportedVoice(VoiceCatalog.Entry entry) {
@@ -439,16 +446,16 @@ public final class MainActivity extends Activity {
                 byte[] bytes = ImportedVoices.read(input);
                 runOnUiThread(() -> { if (!isDestroyed()) showImportForm(bytes, entry.name(), entry); });
             } catch (IOException error) {
-                runOnUiThread(() -> { if (!isDestroyed()) information("Could not read this imported voice."); });
+                runOnUiThread(() -> { if (!isDestroyed()) information(getString(R.string.could_not_read_this_imported)); });
             }
         });
     }
 
     private void confirmVoiceRemoval(VoiceCatalog.Entry entry) {
-        new AlertDialog.Builder(this).setTitle("Remove " + entry.name() + "?")
-                .setMessage("This removes only Phonon’s copy. If it is your selected system voice, Phonon returns to automatic selection.")
-                .setNegativeButton("Cancel", (d, which) -> manageImportedVoices())
-                .setPositiveButton("Remove", (d, which) -> {
+        new AlertDialog.Builder(this).setTitle(getString(R.string.remove_named_voice, entry.name()))
+                .setMessage(getString(R.string.this_removes_only_phonon_s))
+                .setNegativeButton(getString(R.string.cancel), (d, which) -> manageImportedVoices())
+                .setPositiveButton(getString(R.string.remove), (d, which) -> {
                     boolean selected = voice.id().equals(entry.id());
                     if (selected) stop();
                     background.execute(() -> {
@@ -463,7 +470,7 @@ public final class MainActivity extends Activity {
                                 manageImportedVoices();
                             });
                         } catch (IOException error) {
-                            runOnUiThread(() -> { if (!isDestroyed()) information("Could not remove this voice."); });
+                            runOnUiThread(() -> { if (!isDestroyed()) information(getString(R.string.could_not_remove_this_voice)); });
                         }
                     });
                 }).show();
@@ -474,7 +481,7 @@ public final class MainActivity extends Activity {
         // Providers differ on how they label SafeTensors; validate contents after selection.
         pick.setType("*/*");
         try { startActivityForResult(pick, PICK_VOICE); }
-        catch (android.content.ActivityNotFoundException e) { information("No Files app is available."); }
+        catch (android.content.ActivityNotFoundException e) { information(getString(R.string.no_files_app_is_available)); }
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -490,7 +497,7 @@ public final class MainActivity extends Activity {
                 String name = importName(uri, external);
                 byte[] bytes;
                 try (InputStream input = getContentResolver().openInputStream(uri)) {
-                    if (input == null) throw new IOException("Could not open the selected file.");
+                    if (input == null) throw new IOException(getString(R.string.could_not_open_the_selected));
                     bytes = ImportedVoices.read(input);
                 }
                 runOnUiThread(() -> {
@@ -502,8 +509,8 @@ public final class MainActivity extends Activity {
                     loadingVoiceFile = false;
                     if (!isDestroyed()) {
                         AlertDialog errorDialog = new AlertDialog.Builder(this).setTitle("Phonon")
-                                .setMessage("Could not read a compatible Phonon .safetensors file.")
-                                .setPositiveButton("OK", null).create();
+                                .setMessage(getString(R.string.invalid_file))
+                                .setPositiveButton(getString(R.string.ok), null).create();
                         errorDialog.setOnDismissListener(d -> openPendingVoiceFile());
                         errorDialog.show();
                     }
@@ -520,7 +527,7 @@ public final class MainActivity extends Activity {
             }
         } catch (RuntimeException ignored) { }
         if (requireExtension && (fileName == null || !fileName.toLowerCase(Locale.ROOT).endsWith(".safetensors"))) {
-            throw new IOException("Choose a .safetensors file.");
+            throw new IOException(getString(R.string.choose_file));
         }
         if (fileName != null) {
             String stem = fileName.replaceFirst("(?i)\\.safetensors$", "");
@@ -528,7 +535,7 @@ public final class MainActivity extends Activity {
             try { return ImportedVoices.checkedName(stem.substring(0, stem.offsetByCodePoints(0, length))); }
             catch (IOException unnameable) { /* Use an editable default. */ }
         }
-        return "Imported Voice";
+        return getString(R.string.imported_voice);
     }
 
     private void showImportForm(byte[] bytes, String suggestedName, VoiceCatalog.Entry editing) {
@@ -539,16 +546,16 @@ public final class MainActivity extends Activity {
         name.setId(View.generateViewId());
         name.setText(suggestedName);
         if (editing == null) {
-            heading(page, "Voice name", 16).setLabelFor(name.getId());
+            heading(page, getString(R.string.voice_name), 16).setLabelFor(name.getId());
             page.addView(name);
         }
         Spinner picker = new Spinner(this);
         picker.setId(View.generateViewId());
-        heading(page, "Spoken language", 16).setLabelFor(picker.getId());
+        heading(page, getString(R.string.spoken_language), 16).setLabelFor(picker.getId());
         List<Locale> locales = new ArrayList<>(VoiceCatalog.importLocales(this));
         List<String> labels = new ArrayList<>();
-        labels.add("Choose a language");
-        for (Locale locale : locales) labels.add(locale.getDisplayName());
+        labels.add(getString(R.string.choose_a_language));
+        for (Locale locale : locales) labels.add(locale.getDisplayName(interfaceLocale()));
         ArrayAdapter<String> choices = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, labels);
         choices.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         picker.setAdapter(choices);
@@ -556,8 +563,8 @@ public final class MainActivity extends Activity {
         page.addView(picker);
         TextView previewStatus = new TextView(this);
         previewStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        Button previewButton = button(page, "Preview voice", () -> {
-            if (!connected || !ready) { previewStatus.setText("Preview is not ready."); return; }
+        Button previewButton = button(page, getString(R.string.preview_voice), () -> {
+            if (!connected || !ready) { previewStatus.setText(getString(R.string.preview_is_not_ready)); return; }
             int position = picker.getSelectedItemPosition() - 1;
             Locale locale = position < 0 ? Locale.US : locales.get(position);
             String token = UUID.randomUUID().toString();
@@ -567,18 +574,18 @@ public final class MainActivity extends Activity {
             draftStatus = previewStatus;
             String id = Integer.toString(++sequence);
             if (tts.speak(PreviewSample.forLanguage(locale.getLanguage()), TextToSpeech.QUEUE_FLUSH,
-                    parameters, id) == TextToSpeech.SUCCESS) previewStatus.setText("Playing preview.");
+                    parameters, id) == TextToSpeech.SUCCESS) previewStatus.setText(getString(R.string.playing_preview));
             else finishPreview(id, true);
         });
         previewButton.setEnabled(connected && ready);
-        button(page, "Stop preview", () -> {
+        button(page, getString(R.string.stop_preview), () -> {
             stopDraft();
-            previewStatus.setText("Preview stopped.");
+            previewStatus.setText(getString(R.string.preview_stopped));
         });
         page.addView(previewStatus);
-        String title = editing == null ? "Import voice" : "Change language: " + editing.name();
+        String title = editing == null ? getString(R.string.import_voice) : getString(R.string.change_language_for, editing.name());
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title).setView(scroll)
-                .setPositiveButton(editing == null ? "Import" : "Save", null).setNegativeButton("Cancel", null).create();
+                .setPositiveButton(editing == null ? getString(R.string.import_action) : getString(R.string.save), null).setNegativeButton(getString(R.string.cancel), null).create();
         voiceImportForm = dialog;
         dialog.setOnDismissListener(d -> {
             voiceImportForm = null;
@@ -588,11 +595,11 @@ public final class MainActivity extends Activity {
         dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String clean;
             try { clean = ImportedVoices.checkedName(name.getText().toString()); }
-            catch (IOException e) { name.setError(e.getMessage()); name.requestFocus(); return; }
+            catch (IOException e) { name.setError(getString(R.string.invalid_name)); name.requestFocus(); return; }
             int position = picker.getSelectedItemPosition() - 1;
             if (position < 0) {
                 picker.requestFocus();
-                picker.announceForAccessibility("Choose a spoken language.");
+                picker.announceForAccessibility(getString(R.string.select_spoken_language));
                 return;
             }
             Locale locale = locales.get(position);
@@ -614,7 +621,7 @@ public final class MainActivity extends Activity {
                         if (editing != null) manageImportedVoices();
                     });
                 } catch (IOException error) {
-                    runOnUiThread(() -> { if (!isDestroyed()) information(error.getMessage()); });
+                    runOnUiThread(() -> { if (!isDestroyed()) information(getString(R.string.could_not_save_the_voice)); });
                 }
             });
         }));
@@ -627,13 +634,58 @@ public final class MainActivity extends Activity {
         return result;
     }
 
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        if (resetSample.getVisibility() == View.VISIBLE) {
+            state.putString(EDITED_SAMPLE, text.getText().toString());
+        }
+    }
+
+    private static String languageName(Locale locale) {
+        return locale.getDisplayLanguage(locale);
+    }
+
+    private String selectedAppLanguage() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            LocaleList languages = getSystemService(android.app.LocaleManager.class).getApplicationLocales();
+            return languages.isEmpty() ? "" : languages.get(0).getLanguage();
+        }
+        return getSharedPreferences("interface", MODE_PRIVATE).getString(INTERFACE, "");
+    }
+
+    private void chooseAppLanguage() {
+        String selected = selectedAppLanguage();
+        CharSequence[] labels = new CharSequence[APP_LANGUAGES.size() + 1];
+        labels[0] = getString(R.string.system_default);
+        for (int i = 0; i < APP_LANGUAGES.size(); i++) {
+            Locale locale = Locale.forLanguageTag(APP_LANGUAGES.get(i));
+            SpannableString name = new SpannableString(languageName(locale));
+            name.setSpan(new LocaleSpan(locale), 0, name.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            labels[i + 1] = name;
+        }
+        new AlertDialog.Builder(this).setTitle(R.string.app_language)
+                .setSingleChoiceItems(labels, APP_LANGUAGES.indexOf(selected) + 1, (dialog, position) -> {
+                    dialog.dismiss();
+                    String choice = position == 0 ? "" : APP_LANGUAGES.get(position - 1);
+                    if (selected.equals(choice)) return;
+                    stop();
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        getSystemService(android.app.LocaleManager.class).setApplicationLocales(
+                                LocaleList.forLanguageTags(choice));
+                    } else {
+                        getSharedPreferences("interface", MODE_PRIVATE).edit().putString(INTERFACE, choice).apply();
+                        recreate();
+                    }
+                }).setNegativeButton(R.string.cancel, null).show();
+    }
+
     private void chooseLanguage() {
         List<String> tags = new ArrayList<>(groups.keySet());
-        new AlertDialog.Builder(this).setTitle("Language")
+        new AlertDialog.Builder(this).setTitle(getString(R.string.language))
                 .setSingleChoiceItems(groups.values().toArray(new String[0]), tags.indexOf(group), (dialog, item) -> {
                     chooseGroup(tags.get(item));
                     dialog.dismiss();
-                }).setNegativeButton("Cancel", null).show();
+                }).setNegativeButton(getString(R.string.cancel), null).show();
     }
 
     private void chooseGroup(String tag) {
@@ -654,43 +706,43 @@ public final class MainActivity extends Activity {
     private void choosePauseLength() {
         PauseLength[] choices = PauseLength.values();
         String[] labels = new String[choices.length];
-        for (int i = 0; i < labels.length; ++i) labels[i] = choices[i].label;
-        new AlertDialog.Builder(this).setTitle("Pause length")
+        for (int i = 0; i < labels.length; ++i) labels[i] = getString(choices[i].label);
+        new AlertDialog.Builder(this).setTitle(getString(R.string.pause_length))
                 .setSingleChoiceItems(labels, PauseLength.selected(this).ordinal(), (dialog, item) -> {
                     stop();
                     choices[item].save(this);
-                    pauseLength.setText("Pause length: " + choices[item].label);
+                    pauseLength.setText(getString(R.string.pause_value, getString(choices[item].label)));
                     dialog.dismiss();
-                }).setNegativeButton("Cancel", null).show();
+                }).setNegativeButton(getString(R.string.cancel), null).show();
     }
 
     private void refreshReadingFallback() {
         String id = preferences.getString(ReadingFallback.KEY, "");
         VoiceCatalog.Entry entry = id.isEmpty() ? null : VoiceCatalog.named(this, id);
-        readingFallback.setText("Reading fallback voice: " + (entry != null ? entry.name()
-                : id.isEmpty() ? "None" : "Unavailable saved voice"));
+        readingFallback.setText(getString(R.string.fallback_value, entry != null ? entry.name()
+                : id.isEmpty() ? getString(R.string.no_fallback) : getString(R.string.unavailable_saved_voice)));
     }
 
     private void chooseReadingFallback() {
         var languages = VoiceCatalog.entries(this).stream().filter(voice -> !voice.character())
                 .map(VoiceCatalog.Entry::language).distinct()
-                .sorted(java.util.Comparator.comparing(code -> java.util.Locale.forLanguageTag(code).getDisplayLanguage()))
+                .sorted(java.util.Comparator.comparing(code -> java.util.Locale.forLanguageTag(code).getDisplayLanguage(interfaceLocale())))
                 .collect(java.util.stream.Collectors.toList());
         var labelsByLanguage = new String[languages.size() + 1];
-        labelsByLanguage[0] = "None";
+        labelsByLanguage[0] = getString(R.string.no_fallback);
         for (int i = 0; i < languages.size(); i++) {
-            labelsByLanguage[i + 1] = java.util.Locale.forLanguageTag(languages.get(i)).getDisplayLanguage();
+            labelsByLanguage[i + 1] = java.util.Locale.forLanguageTag(languages.get(i)).getDisplayLanguage(interfaceLocale());
         }
-        new AlertDialog.Builder(this).setTitle("Reading fallback language")
+        new AlertDialog.Builder(this).setTitle(getString(R.string.reading_fallback_language))
                 .setItems(labelsByLanguage, (dialog, item) -> {
                     if (item == 0) { saveReadingFallback(""); return; }
                     String language = languages.get(item - 1);
                     List<VoiceCatalog.Entry> choices = VoiceCatalog.matching(this, language).stream()
                             .filter(voice -> !voice.character()).collect(java.util.stream.Collectors.toList());
                     if (choices.isEmpty()) {
-                        new AlertDialog.Builder(this).setTitle("No voices installed")
+                        new AlertDialog.Builder(this).setTitle(getString(R.string.no_voices_installed))
                                 .setMessage("Install voices for this language in Manage languages.")
-                                .setPositiveButton("OK", null).show();
+                                .setPositiveButton(getString(R.string.ok), null).show();
                         return;
                     }
                     String selected = preferences.getString(ReadingFallback.KEY, "");
@@ -698,15 +750,15 @@ public final class MainActivity extends Activity {
                     int checked = -1;
                     for (int i = 0; i < choices.size(); i++) {
                         var voice = choices.get(i);
-                        labels[i] = voice.name() + ", " + voice.locale().getDisplayName();
+                        labels[i] = voice.name() + ", " + voice.locale().getDisplayName(interfaceLocale());
                         if (voice.id().equals(selected)) checked = i;
                     }
-                    new AlertDialog.Builder(this).setTitle("Reading fallback voice")
+                    new AlertDialog.Builder(this).setTitle(getString(R.string.fallback_button))
                             .setSingleChoiceItems(labels, checked, (picker, index) -> {
                                 saveReadingFallback(choices.get(index).id());
                                 picker.dismiss();
-                            }).setNegativeButton("Cancel", null).show();
-                }).setNegativeButton("Cancel", null).show();
+                            }).setNegativeButton(getString(R.string.cancel), null).show();
+                }).setNegativeButton(getString(R.string.cancel), null).show();
     }
 
     private void saveReadingFallback(String id) {
@@ -719,11 +771,11 @@ public final class MainActivity extends Activity {
         List<VoiceCatalog.Entry> list = inGroup();
         String[] labels = new String[list.size()];
         for (int i = 0; i < labels.length; ++i) labels[i] = list.get(i).name();
-        new AlertDialog.Builder(this).setTitle("Voice")
+        new AlertDialog.Builder(this).setTitle(getString(R.string.voice))
                 .setSingleChoiceItems(labels, list.indexOf(voice), (dialog, item) -> {
                     dialog.dismiss();
                     chooseManually(list.get(item));
-                }).setNegativeButton("Cancel", null).show();
+                }).setNegativeButton(getString(R.string.cancel), null).show();
     }
 
     private void choose(VoiceCatalog.Entry next) {
@@ -752,8 +804,8 @@ public final class MainActivity extends Activity {
     }
 
     private void refreshNames() {
-        languageButton.setText("Language: " + groups.get(group));
-        voiceButton.setText("Voice: " + voice.name());
+        languageButton.setText(getString(R.string.language_value, groups.get(group)));
+        voiceButton.setText(getString(R.string.voice_value, voice.name()));
         List<String> tags = new ArrayList<>(groups.keySet());
         List<VoiceCatalog.Entry> current = inGroup();
         updateStep(previousLanguage, groups.get(SelectionStep.adjacent(tags, group, -1)));
@@ -783,8 +835,8 @@ public final class MainActivity extends Activity {
 
     private void refreshSystemVoice() {
         VoiceCatalog.Entry saved = VoiceCatalog.savedSystemVoice(this);
-        systemVoice.setText(saved == null ? "System voice: Automatic" :
-                "System voice: " + saved.name() + ", " + groups.get(key(saved)));
+        systemVoice.setText(saved == null ? getString(R.string.system_voice_auto) :
+                getString(R.string.system_voice_value, saved.name() + ", " + groups.get(key(saved))));
         if (readingFallback != null) refreshReadingFallback();
     }
 
@@ -793,7 +845,7 @@ public final class MainActivity extends Activity {
         String id = Integer.toString(++sequence);
         if (tts.setVoice(VoiceCatalog.systemVoice(voice)) == TextToSpeech.SUCCESS
                 && tts.speak(text.getText().toString(), TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS) {
-            showStatus("Speaking with " + voice.name() + ".");
+            showStatus(getString(R.string.speaking_with, voice.name()));
             stop.setEnabled(true);
         } else finishPreview(id, true);
     }
@@ -802,13 +854,13 @@ public final class MainActivity extends Activity {
         runOnUiThread(() -> {
             if (isDestroyed() || !Integer.toString(sequence).equals(id)) return;
             if (draftStatus != null) {
-                draftStatus.setText(error ? "Phonon could not speak this preview." : "Preview finished.");
+                draftStatus.setText(error ? getString(R.string.preview_failure) : getString(R.string.preview_finished));
                 draftStatus = null;
                 PhononService.setDraft(null);
                 return;
             }
             stop.setEnabled(false);
-            showStatus(error ? "Phonon could not speak this preview." : readyStatus());
+            showStatus(error ? getString(R.string.preview_failure) : readyStatus());
         });
     }
 
@@ -835,7 +887,7 @@ public final class MainActivity extends Activity {
 
     private void checkUpdates() {
         if (BuildConfig.UPDATE_KEY.isEmpty()) {
-            information("This test build is not connected to the public update feed yet.");
+            information(getString(R.string.test_update_disabled));
             return;
         }
         updates.setEnabled(false);
@@ -845,38 +897,38 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
                     updates.setEnabled(true);
-                    if (update == null) information("Phonon is up to date.");
+                    if (update == null) information(getString(R.string.phonon_is_up_to_date));
                     else new AlertDialog.Builder(this).setTitle("Phonon " + update.version)
-                            .setMessage("An update is available. Download and verify it now?")
-                            .setPositiveButton("Download", (dialog, item) -> download(update))
-                            .setNegativeButton("Not now", null).show();
+                            .setMessage(getString(R.string.an_update_is_available_download))
+                            .setPositiveButton(getString(R.string.download), (dialog, item) -> download(update))
+                            .setNegativeButton(getString(R.string.not_now), null).show();
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> updateError("Could not check for updates.", e));
+                runOnUiThread(() -> updateError(getString(R.string.update_check_error), e));
             }
         });
     }
 
     private void download(UpdateClient.Candidate candidate) {
         updates.setEnabled(false);
-        status.setText("Downloading update...");
+        status.setText(getString(R.string.downloading_update));
         background.execute(() -> {
             try {
                 File apk = UpdateClient.downloadAndVerify(getApplicationContext(), candidate, (count, size) -> { });
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
                     updates.setEnabled(true);
-                    status.setText("Update verified.");
+                    status.setText(getString(R.string.update_verified));
                     if (UpdateClient.canInstallPackages(this)) UpdateClient.openInstaller(this, apk);
-                    else new AlertDialog.Builder(this).setTitle("Allow update installation")
-                            .setMessage("Android requires permission for Phonon to open its verified installer.")
-                            .setPositiveButton("Open settings", (dialog, item) -> {
+                    else new AlertDialog.Builder(this).setTitle(getString(R.string.allow_update_installation))
+                            .setMessage(getString(R.string.update_permission))
+                            .setPositiveButton(getString(R.string.open_settings), (dialog, item) -> {
                                 pendingUpdate = apk;
                                 startActivity(UpdateClient.unknownSourcesSettingsIntent(this));
-                            }).setNegativeButton("Cancel", null).show();
+                            }).setNegativeButton(getString(R.string.cancel), null).show();
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> updateError("Could not download the update.", e));
+                runOnUiThread(() -> updateError(getString(R.string.update_download_error), e));
             }
         });
     }
@@ -910,7 +962,7 @@ public final class MainActivity extends Activity {
     }
 
     private void information(String message) {
-        new AlertDialog.Builder(this).setTitle("Phonon").setMessage(message).setPositiveButton("OK", null).show();
+        new AlertDialog.Builder(this).setTitle("Phonon").setMessage(message).setPositiveButton(getString(R.string.ok), null).show();
     }
 
     @Override protected void onDestroy() {

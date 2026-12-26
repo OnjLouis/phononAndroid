@@ -6,6 +6,7 @@ import static android.speech.tts.TextToSpeech.LANG_COUNTRY_AVAILABLE;
 import static android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED;
 import static android.speech.tts.TextToSpeech.SUCCESS;
 
+import android.app.ActivityManager;
 import android.media.AudioFormat;
 import android.content.Context;
 import android.speech.tts.SynthesisCallback;
@@ -17,28 +18,32 @@ import android.util.Log;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
+import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 public final class PhononService extends TextToSpeechService {
     private final AtomicLong generation = new AtomicLong();
-    private final Object engineLock = new Object();
-    private final Map<File, NativeEngine> engines = new HashMap<>(2);
+    // Pack jobs run in the same process but outside the TTS service lifecycle.
+    private static final Object ENGINE_LOCK = new Object();
+    private static final EngineCache<NativeEngine> ENGINES = new EngineCache<>(
+            path -> new NativeEngine(path.getPath()), NativeEngine::close);
+    private final AtomicBoolean trimPending = new AtomicBoolean();
+    private boolean lowRam;
     private File stockPath;
-    private File activePath;
     private boolean unlockedPrepared;
     private volatile boolean destroyed;
     private static final String DRAFT_FILE = "draft-voice.safetensors";
 
     @Override public void onCreate() {
         super.onCreate();
+        lowRam = getSystemService(ActivityManager.class).isLowRamDevice();
         new Thread(() -> {
-            synchronized (engineLock) {
+            synchronized (ENGINE_LOCK) {
                 if (destroyed) return;
-                try { prepareStock(); activate(stockPath); }
+                try { prepareStock(); }
                 catch (Exception | LinkageError error) { Log.w("Phonon", "Model preload failed", error); }
             }
         }, "Phonon preload").start();
@@ -47,7 +52,7 @@ public final class PhononService extends TextToSpeechService {
     private void prepareStock() throws Exception {
         if (stockPath == null) {
             stockPath = ModelFiles.prepare(this);
-            activate(stockPath);
+            ENGINES.primary(stockPath);
             ModelFiles.discardSuperseded(this, stockPath);
         }
         if (!unlockedPrepared && BootStorage.unlocked(this)) {
@@ -59,29 +64,34 @@ public final class PhononService extends TextToSpeechService {
         }
     }
 
-    private NativeEngine activate(File path) throws IOException {
-        if (!path.equals(activePath)) retainEngines(path, null);
-        NativeEngine engine = openEngine(path);
-        activePath = path;
-        return engine;
-    }
-
-    private NativeEngine openEngine(File path) throws IOException {
-        NativeEngine cached = engines.get(path);
-        if (cached != null) return cached;
-        NativeEngine engine = new NativeEngine(path.getPath());
-        engines.put(path, engine);
-        return engine;
-    }
-
-    private void retainEngines(File primary, File fallback) {
-        var iterator = engines.entrySet().iterator();
-        while (iterator.hasNext()) {
-            var entry = iterator.next();
-            if (entry.getKey().equals(primary) || entry.getKey().equals(fallback)) continue;
-            entry.getValue().close();
-            iterator.remove();
+    static void removePack(Path root, LanguagePacks.Pack pack) throws IOException {
+        synchronized (ENGINE_LOCK) {
+            ENGINES.remove(root.resolve(pack.directory()).toFile());
+            LanguagePacks.remove(root, pack);
         }
+    }
+
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_BACKGROUND || (level >= TRIM_MEMORY_RUNNING_LOW && level < TRIM_MEMORY_UI_HIDDEN)) {
+            trimSpare();
+        }
+    }
+
+    @Override public void onLowMemory() {
+        super.onLowMemory();
+        trimSpare();
+    }
+
+    private void trimSpare() {
+        if (!trimPending.compareAndSet(false, true)) return;
+        // Never wait for a long utterance on Android's main thread.
+        new Thread(() -> {
+            synchronized (ENGINE_LOCK) {
+                ENGINES.trim();
+                trimPending.set(false);
+            }
+        }, "Phonon trim").start();
     }
 
     private File modelPath(VoiceCatalog.Entry voice) {
@@ -146,7 +156,7 @@ public final class PhononService extends TextToSpeechService {
     @Override protected void onSynthesizeText(SynthesisRequest request, SynthesisCallback callback) {
         long token = generation.get();
         CharSequence text = request.getCharSequenceText();
-        synchronized (engineLock) {
+        synchronized (ENGINE_LOCK) {
             if (destroyed || token != generation.get()) return;
             File draftFile = null;
             try {
@@ -170,7 +180,7 @@ public final class PhononService extends TextToSpeechService {
                 if (voice.pack() != null && BootStorage.unlocked(this)) {
                     File path = modelPath(voice);
                     if (path != null) {
-                        try { active = activate(path); }
+                        try { active = ENGINES.primary(path); }
                         catch (IOException failure) {
                             Log.w("Phonon", "Optional model unavailable; using a built-in voice", failure);
                         }
@@ -179,7 +189,7 @@ public final class PhononService extends TextToSpeechService {
                 if (active == null) {
                     if (voice.pack() != null && draftToken != null) { rejectDraft(callback); return; }
                     if (voice.pack() != null) selected = VoiceCatalog.stockPreferred(this, voice.language(), voice.locale().getCountry());
-                    active = activate(stockPath);
+                    active = ENGINES.primary(stockPath);
                 }
                 if (!active.prepareVoice(selected)) {
                     if (draftToken != null) { rejectDraft(callback); return; }
@@ -200,7 +210,6 @@ public final class PhononService extends TextToSpeechService {
                         && getSharedPreferences("phonon", MODE_PRIVATE).getBoolean(WordHighlight.KEY, false);
                 var readingVoice = draftToken == null ? readingFallback(selected) : null;
                 File readingPath = readingVoice == null ? null : modelPath(readingVoice);
-                retainEngines(activePath, readingPath);
                 var audio = new RequestAudio(request, callback, token, pause, boostVolume,
                         highlight ? new WordHighlight(original) : null);
                 boolean ok = true;
@@ -212,7 +221,7 @@ public final class PhononService extends TextToSpeechService {
                         if (destroyed || token != generation.get()) return;
                         if (run.usesFallback() && readingPath != null) {
                             NativeEngine alternate = null;
-                            try { alternate = openEngine(readingPath); }
+                            try { alternate = ENGINES.fallback(readingPath); }
                             catch (IOException failure) { Log.w("Phonon", "Could not load the reading fallback model"); }
                             if (alternate != null && alternate.prepareVoice(readingVoice)) {
                                 int before = audio.frames;
@@ -230,6 +239,7 @@ public final class PhononService extends TextToSpeechService {
                 Log.w("Phonon", "Speech request failed", error);
                 if (token == generation.get() && !destroyed) callback.error();
             } finally {
+                if (lowRam) ENGINES.trim();
                 if (draftFile != null && !draftFile.delete()) Log.w("Phonon", "Could not clear a preview file");
             }
         }
@@ -334,8 +344,8 @@ public final class PhononService extends TextToSpeechService {
         destroyed = true;
         onStop();
         new Thread(() -> {
-            synchronized (engineLock) {
-                retainEngines(null, null);
+            synchronized (ENGINE_LOCK) {
+                ENGINES.clear();
             }
         }, "Phonon shutdown").start();
         super.onDestroy();

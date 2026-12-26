@@ -47,7 +47,7 @@ final class ManageLanguagesDialog {
         contents.setOrientation(LinearLayout.VERTICAL);
         contents.setPadding(padding, 0, padding, 0);
         selectAll = new Button(activity);
-        selectAll.setText("Select all");
+        selectAll.setText(activity.getString(R.string.select_all));
         selectAll.setOnClickListener(view -> toggleAll());
         contents.addView(selectAll);
         completion = new TextView(activity);
@@ -57,7 +57,7 @@ final class ManageLanguagesDialog {
         List<LanguagePacks.Pack> order = new ArrayList<>(LanguagePacks.CATALOGUE);
         for (LanguagePacks.Pack item : order) available.put(item, LanguagePacks.installed(root, item) != null);
         order.sort(Comparator.comparing((LanguagePacks.Pack item) -> !available.get(item))
-                .thenComparing(ManageLanguagesDialog::name, String.CASE_INSENSITIVE_ORDER));
+                .thenComparing(this::name, java.text.Collator.getInstance(activity.getResources().getConfiguration().getLocales().get(0))));
         for (LanguagePacks.Pack item : order) {
             CheckBox check = new CheckBox(activity);
             check.setOnCheckedChangeListener((view, checked) -> {
@@ -67,13 +67,13 @@ final class ManageLanguagesDialog {
             rows.put(item, check);
         }
         cancel = new Button(activity);
-        cancel.setText("Cancel download");
+        cancel.setText(activity.getString(R.string.cancel_download));
         cancel.setOnClickListener(view -> LanguagePackJobs.cancel());
         contents.addView(cancel);
         scroll.addView(contents);
-        dialog = new AlertDialog.Builder(activity).setTitle("Manage languages").setView(scroll)
-                .setPositiveButton("Download selected", null).setNeutralButton("Remove selected", null)
-                .setNegativeButton("Close", null).create();
+        dialog = new AlertDialog.Builder(activity).setTitle(activity.getString(R.string.manage_languages)).setView(scroll)
+                .setPositiveButton(activity.getString(R.string.download_selected), null).setNeutralButton(activity.getString(R.string.remove_selected), null)
+                .setNegativeButton(activity.getString(R.string.close), null).create();
         dialog.setOnDismissListener(ignored -> { main.removeCallbacks(refresh); changed.run(); });
         dialog.show();
         download = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
@@ -83,7 +83,7 @@ final class ManageLanguagesDialog {
         refresh();
     }
 
-    private static String name(LanguagePacks.Pack item) { return item.locale().getDisplayLanguage(); }
+    private String name(LanguagePacks.Pack item) { return item.locale().getDisplayLanguage(activity.getResources().getConfiguration().getLocales().get(0)); }
 
     private boolean allSelected() { return rows.values().stream().allMatch(CheckBox::isChecked); }
 
@@ -118,14 +118,14 @@ final class ManageLanguagesDialog {
         List<String> names = new ArrayList<>();
         for (LanguagePacks.Pack item : selected(true)) names.add(name(item));
         if (names.isEmpty()) return;
-        new AlertDialog.Builder(activity).setTitle("Remove selected languages?")
-                .setMessage(String.join(", ", names)).setPositiveButton("Remove", (d, which) -> start(true))
-                .setNegativeButton("Cancel", null).show();
+        new AlertDialog.Builder(activity).setTitle(activity.getString(R.string.remove_selected_languages))
+                .setMessage(String.join(", ", names)).setPositiveButton(activity.getString(R.string.remove), (d, which) -> start(true))
+                .setNegativeButton(activity.getString(R.string.cancel), null).show();
     }
 
     private void updateButtons(boolean busy) {
         if (download == null || remove == null) return;
-        String selectionLabel = allSelected() ? "Clear selection" : "Select all";
+        String selectionLabel = allSelected() ? activity.getString(R.string.clear_selection) : activity.getString(R.string.select_all);
         if (!selectionLabel.contentEquals(selectAll.getText())) selectAll.setText(selectionLabel);
         download.setEnabled(!busy && !selected(false).isEmpty());
         remove.setEnabled(!busy && !selected(true).isEmpty());
@@ -138,8 +138,9 @@ final class ManageLanguagesDialog {
         var current = LanguagePackJobs.snapshot();
         if (knownRevision != current.revision()) {
             knownRevision = current.revision();
-            completion.setVisibility(current.lastReady().isEmpty() ? View.GONE : View.VISIBLE);
-            if (!current.lastReady().contentEquals(completion.getText())) completion.setText(current.lastReady());
+            String announcement = current.announcement(activity);
+            completion.setVisibility(announcement.isEmpty() ? View.GONE : View.VISIBLE);
+            if (!announcement.contentEquals(completion.getText())) completion.setText(announcement);
             for (LanguagePacks.Pack item : rows.keySet()) {
                 available.put(item, LanguagePacks.installed(root, item) != null);
                 removable.put(item, LanguagePacks.hasFiles(root, item));
@@ -149,14 +150,14 @@ final class ManageLanguagesDialog {
             LanguagePacks.Pack item = row.getKey();
             boolean installed = Boolean.TRUE.equals(available.get(item));
             var job = current.items().get(item.code());
-            String state = installed ? "Installed" : Boolean.TRUE.equals(removable.get(item)) ? "Incomplete; remove to retry" : "Available";
+            String state = installed ? activity.getString(R.string.installed) : Boolean.TRUE.equals(removable.get(item)) ? activity.getString(R.string.incomplete_remove_to_retry) : activity.getString(R.string.available);
             if (job != null) {
                 state = switch (job.stage()) {
-                    case QUEUED -> "Queued";
-                    case DOWNLOADING -> "Downloading, " + job.percent() + "%";
-                    case REMOVING -> "Removing";
-                    case CANCELLED -> "Cancelled";
-                    case FAILED -> job.detail() == null ? "Failed. Try again." : job.detail();
+                    case QUEUED -> activity.getString(R.string.queued);
+                    case DOWNLOADING -> activity.getString(R.string.download_progress, java.text.NumberFormat.getPercentInstance(activity.getResources().getConfiguration().getLocales().get(0)).format(job.percent() / 100.0));
+                    case REMOVING -> activity.getString(R.string.removing);
+                    case CANCELLED -> activity.getString(R.string.cancelled);
+                    case FAILED -> activity.getString(job.detail() == 0 ? R.string.failed_try_again : job.detail());
                     case COMPLETE -> state;
                 };
             }
@@ -164,7 +165,7 @@ final class ManageLanguagesDialog {
             CheckBox view = row.getValue();
             if (!label.contentEquals(view.getText())) view.setText(label);
         }
-        String cancelLabel = current.busy() && current.removing() ? "Cancel removal" : "Cancel download";
+        String cancelLabel = current.busy() && current.removing() ? activity.getString(R.string.cancel_removal) : activity.getString(R.string.cancel_download);
         if (!cancelLabel.contentEquals(cancel.getText())) cancel.setText(cancelLabel);
         updateButtons(current.busy());
         if (current.busy()) main.postDelayed(refresh, 350);
