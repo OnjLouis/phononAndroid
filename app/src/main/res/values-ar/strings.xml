@@ -13,6 +13,8 @@
     <string name="manage_imported_voices">إدارة الأصوات المستوردة</string>
     <string name="fallback_button">الصوت البديل للقراءة</string>
     <string name="volume_boost">رفع مستوى الصوت</string>
+    <string name="ignore_system_pitch">تجاهل تغييرات النظام في حدة الصوت</string>
+    <string name="help_ignore_system_pitch">يحتفظ الصوت بحدته الطبيعية حتى عندما يطلب Android رفعها أو خفضها.</string>
     <string name="preview">معاينة</string>
     <string name="play_when_voice_changes">التشغيل عند تغيير الصوت</string>
     <string name="test_text">نص الاختبار</string>
@@ -158,4 +160,5 @@
     <string name="system_default">لغة النظام</string>
     <string name="app_language_hint">يغيّر لغة القوائم والمساعدة، ولا يغيّر صوت القراءة.</string>
     <string name="app_language_value">لغة التطبيق: %1$s</string>
+    <string name="help_2012">تقرأ الأصوات الفرنسية المواضع في القوائم مثل 11 sur 33 بوضوح أكبر. يمكنك تجاهل تغييرات النظام في حدة الصوت. قد يتباطأ النطق قليلًا عند السرعات العالية لتقليل الطقطقة. يمكن إعادة استخدام الصوت الأخير لإشعارات التنقل المتكررة.</string>
 </resources>

@@ -31,7 +31,8 @@ final class NativeEngine implements AutoCloseable {
         boolean fast = FastReadProfile.applies(speed, voice, text.length());
         return render(handle, utf8(text), utf8(voice.engineLanguage()), utf8(name),
                 fast ? FastReadProfile.FREYA_SONIC_RATE : speed, scale(pitch, 2f),
-                pause.nativeMode, sink, markers, fast ? FastReadProfile.MODEL_DELTA : 0f);
+                pause.nativeMode, sink, markers, fast ? FastReadProfile.MODEL_DELTA : 0f,
+                text.length() >= 16 && !CueCache.allowed(text));
     }
 
     boolean prepareVoice(VoiceCatalog.Entry voice) {
@@ -60,6 +61,6 @@ final class NativeEngine implements AutoCloseable {
     private static native boolean registerImport(long handle, byte[] path);
     private static native boolean render(long handle, byte[] text, byte[] lang, byte[] voice,
                                          float speed, float pitch, int pause, AudioSink sink, MarkerSink markers,
-                                         float durationDelta);
+                                         float durationDelta, boolean pacePassage);
     private static native void dispose(long handle);
 }

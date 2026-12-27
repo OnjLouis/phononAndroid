@@ -13,6 +13,8 @@
     <string name="manage_imported_voices">インポートした音声の管理</string>
     <string name="fallback_button">読み上げ用の代替音声</string>
     <string name="volume_boost">音量増幅</string>
+    <string name="ignore_system_pitch">システムによる声の高さの変更を無視</string>
+    <string name="help_ignore_system_pitch">Android が声を高くしたり低くしたりするよう要求しても、声の自然な高さを保ちます。</string>
     <string name="preview">プレビュー</string>
     <string name="play_when_voice_changes">音声変更時に再生</string>
     <string name="test_text">テストテキスト</string>
@@ -148,4 +150,5 @@
     <string name="system_default">システムのデフォルト</string>
     <string name="app_language_hint">メニューとヘルプの言語を変更します。読み上げ音声は変わりません。</string>
     <string name="app_language_value">アプリの言語：%1$s</string>
+    <string name="help_2012">フランス語の音声で「11 sur 33」などのリスト内の位置がより明瞭に読み上げられます。 システムによる声の高さの変更を無視できます。高速読み上げ時にノイズを減らすため、少し速度を落とすことがあります。繰り返すナビゲーション案内には直前の音声を再利用できます。</string>
 </resources>

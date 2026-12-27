@@ -13,6 +13,8 @@
     <string name="manage_imported_voices">가져온 음성 관리</string>
     <string name="fallback_button">읽기용 대체 음성</string>
     <string name="volume_boost">볼륨 높이기</string>
+    <string name="ignore_system_pitch">시스템의 음높이 변경 무시</string>
+    <string name="help_ignore_system_pitch">Android에서 음높이를 높이거나 낮추도록 요청해도 원래 목소리의 자연스러운 음높이를 유지합니다.</string>
     <string name="preview">미리 듣기</string>
     <string name="play_when_voice_changes">음성 변경 시 재생</string>
     <string name="test_text">테스트 텍스트</string>
@@ -148,4 +150,5 @@
     <string name="system_default">시스템 기본값</string>
     <string name="app_language_hint">메뉴와 도움말의 언어만 변경하고 읽기 음성은 변경하지 않습니다.</string>
     <string name="app_language_value">앱 언어: %1$s</string>
+    <string name="help_2012">프랑스어 음성이 11 sur 33 같은 목록 위치를 더 또렷하게 읽습니다. 시스템의 음높이 변경을 무시할 수 있습니다. 빠른 속도에서 잡음을 줄이기 위해 말하기 속도가 조금 느려질 수 있습니다. 반복되는 탐색 안내에는 최근 오디오를 다시 사용할 수 있습니다.</string>
 </resources>

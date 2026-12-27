@@ -13,6 +13,8 @@
     <string name="manage_imported_voices">Importierte Stimmen verwalten</string>
     <string name="fallback_button">Ersatzstimme beim Lesen</string>
     <string name="volume_boost">Lautstärke erhöhen</string>
+    <string name="ignore_system_pitch">Tonhöhenänderungen des Systems ignorieren</string>
+    <string name="help_ignore_system_pitch">Die natürliche Tonhöhe der Stimme bleibt erhalten, auch wenn Android eine höhere oder tiefere Tonlage anfordert.</string>
     <string name="preview">Vorschau</string>
     <string name="play_when_voice_changes">Bei Stimmenwechsel vorlesen</string>
     <string name="test_text">Testtext</string>
@@ -150,4 +152,5 @@
     <string name="system_default">Systemstandard</string>
     <string name="app_language_hint">Ändert die Sprache der Menüs und der Hilfe, nicht die Stimme.</string>
     <string name="app_language_value">App-Sprache: %1$s</string>
+    <string name="help_2012">Französische Stimmen lesen Listenpositionen wie 11 sur 33 deutlicher vor. Tonhöhenänderungen des Systems lassen sich ignorieren. Bei hohem Tempo kann die Sprache etwas langsamer werden, um Knistern zu verringern. Für wiederholte Navigationsansagen kann Phonon kürzlich erzeugtes Audio verwenden.</string>
 </resources>

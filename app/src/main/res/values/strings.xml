@@ -13,6 +13,8 @@
     <string name="manage_imported_voices">Manage imported voices</string>
     <string name="fallback_button">Reading fallback voice</string>
     <string name="volume_boost">Volume boost</string>
+    <string name="ignore_system_pitch">Ignore system pitch changes</string>
+    <string name="help_ignore_system_pitch">Keep the voice’s natural pitch even when Android requests a higher or lower pitch.</string>
     <string name="preview">Preview</string>
     <string name="play_when_voice_changes">Play when voice changes</string>
     <string name="test_text">Test text</string>
@@ -150,4 +152,5 @@
     <string name="system_default">System default</string>
     <string name="app_language_hint">Changes menus and Help, not the speaking voice.</string>
     <string name="app_language_value">App language: %1$s</string>
+    <string name="help_2012">French voices read list positions such as 11 sur 33 more clearly. You can ignore system pitch changes. At high rates, speech can slow down slightly to reduce crackling. Repeated navigation cues can reuse recent audio.</string>
 </resources>

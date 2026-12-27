@@ -13,6 +13,8 @@
     <string name="manage_imported_voices">Gérer les voix importées</string>
     <string name="fallback_button">Voix de secours pour la lecture</string>
     <string name="volume_boost">Amplification du volume</string>
+    <string name="ignore_system_pitch">Ignorer les changements de hauteur demandés par le système</string>
+    <string name="help_ignore_system_pitch">La voix conserve sa hauteur naturelle, même si Android demande une voix plus aiguë ou plus grave.</string>
     <string name="preview">Aperçu</string>
     <string name="play_when_voice_changes">Lire au changement de voix</string>
     <string name="test_text">Texte de test</string>
@@ -152,4 +154,5 @@
     <string name="system_default">Langue du système</string>
     <string name="app_language_hint">Modifie la langue des menus et de l’aide, sans changer la voix.</string>
     <string name="app_language_value">Langue de l’app : %1$s</string>
+    <string name="help_2012">Les voix françaises lisent plus clairement les positions dans les listes, par exemple 11 sur 33. Vous pouvez ignorer les changements de hauteur du système. À débit élevé, la parole peut ralentir un peu pour réduire les grésillements. Les annonces de navigation répétées peuvent réutiliser le son récent.</string>
 </resources>

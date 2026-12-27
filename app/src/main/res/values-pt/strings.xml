@@ -13,6 +13,8 @@
     <string name="manage_imported_voices">Gerenciar vozes importadas</string>
     <string name="fallback_button">Voz alternativa de leitura</string>
     <string name="volume_boost">Aumento de volume</string>
+    <string name="ignore_system_pitch">Ignorar alterações do tom de voz pelo sistema</string>
+    <string name="help_ignore_system_pitch">A voz mantém o tom natural mesmo quando o Android pede um tom mais agudo ou mais grave.</string>
     <string name="preview">Prévia</string>
     <string name="play_when_voice_changes">Reproduzir ao mudar de voz</string>
     <string name="test_text">Texto de teste</string>
@@ -152,4 +154,5 @@
     <string name="system_default">Padrão do sistema</string>
     <string name="app_language_hint">Altera o idioma dos menus e da ajuda, sem mudar a voz.</string>
     <string name="app_language_value">Idioma do aplicativo: %1$s</string>
+    <string name="help_2012">As vozes francesas leem com mais clareza posições em listas como 11 sur 33. É possível ignorar mudanças de tom do sistema. Em velocidades altas, a fala pode ficar um pouco mais lenta para reduzir os estalos. Avisos de navegação repetidos podem reutilizar áudio recente.</string>
 </resources>

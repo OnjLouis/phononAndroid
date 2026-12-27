@@ -4,6 +4,15 @@ import java.util.Locale;
 
 public final class SpeechPromptTests {
     public static void main(String[] args) throws java.io.IOException {
+        expect("11 sur 33", Locale.FRENCH, "onze sur trente-trois");
+        expect("101 sur 111", Locale.FRENCH, "cent un, sur cent onze");
+        expect("999 sur 1000", Locale.FRENCH, "neuf cent quatre-vingt-dix-neuf, sur mille");
+        expect("21\u00a0sur\u202f21.", Locale.FRENCH, "vingt et un sur vingt et un.");
+        expect("71 SUR 77", Locale.FRENCH, "soixante et onze sur soixante-dix-sept");
+        expect("11 sur 33", Locale.ENGLISH, "11 sur 33");
+        expect("34 sur 33", Locale.FRENCH, "34 sur 33");
+        expect("01 sur 33", Locale.FRENCH, "01 sur 33");
+        expect("chapitre 11 sur 33", Locale.FRENCH, "chapitre 11 sur 33");
         Locale korean = Locale.KOREAN;
         expect("😀", Locale.forLanguageTag("ar"), "وجه بابتسامة عريضة");
         expect("😀", Locale.forLanguageTag("fi"), "leveä hymy");

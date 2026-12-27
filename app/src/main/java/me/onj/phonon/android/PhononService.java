@@ -31,6 +31,7 @@ public final class PhononService extends TextToSpeechService {
     private static final EngineCache<NativeEngine> ENGINES = new EngineCache<>(
             path -> new NativeEngine(path.getPath()), NativeEngine::close);
     private final AtomicBoolean trimPending = new AtomicBoolean();
+    private final CueCache cues = new CueCache();
     private boolean lowRam;
     private File stockPath;
     private boolean unlockedPrepared;
@@ -89,6 +90,7 @@ public final class PhononService extends TextToSpeechService {
         new Thread(() -> {
             synchronized (ENGINE_LOCK) {
                 ENGINES.trim();
+                cues.clear();
                 trimPending.set(false);
             }
         }, "Phonon trim").start();
@@ -201,16 +203,18 @@ public final class PhononService extends TextToSpeechService {
                 if (callback.start(NativeEngine.SAMPLE_RATE, AudioFormat.ENCODING_PCM_16BIT, 1) != SUCCESS) return;
                 String original = text == null ? "" : text.toString();
                 PauseLength pause = PauseLength.selected(this);
+                int pitch = BootStorage.speechPreferences(this).getBoolean(BootStorage.IGNORE_SYSTEM_PITCH, false)
+                        ? 100 : request.getPitch();
                 boolean boostVolume = BootStorage.unlocked(this)
                         && getSharedPreferences("phonon", MODE_PRIVATE).getBoolean(VolumeBoost.KEY, false);
                 boolean highlight = !original.isEmpty()
                         && original.length() <= WordHighlight.MAX_TEXT_LENGTH && draftToken == null
-                        && WordHighlight.compatible(request.getSpeechRate(), request.getPitch(), pause == PauseLength.DEFAULT)
+                        && WordHighlight.compatible(request.getSpeechRate(), pitch, pause == PauseLength.DEFAULT)
                         && BootStorage.unlocked(this)
                         && getSharedPreferences("phonon", MODE_PRIVATE).getBoolean(WordHighlight.KEY, false);
                 var readingVoice = draftToken == null ? readingFallback(selected) : null;
                 File readingPath = readingVoice == null ? null : modelPath(readingVoice);
-                var audio = new RequestAudio(request, callback, token, pause, boostVolume,
+                var audio = new RequestAudio(request, callback, token, pause, pitch, boostVolume,
                         highlight ? new WordHighlight(original) : null);
                 boolean ok = true;
                 if (!original.trim().isEmpty()) {
@@ -281,6 +285,7 @@ public final class PhononService extends TextToSpeechService {
         private final SynthesisCallback callback;
         private final long token;
         private final PauseLength pause;
+        private final int pitch;
         private final boolean boost;
         private final WordHighlight ranges;
         private final SpeechLead lead;
@@ -288,11 +293,12 @@ public final class PhononService extends TextToSpeechService {
         private boolean stopped;
 
         RequestAudio(SynthesisRequest request, SynthesisCallback callback, long token, PauseLength pause,
-                     boolean boost, WordHighlight ranges) {
+                     int pitch, boolean boost, WordHighlight ranges) {
             this.request = request;
             this.callback = callback;
             this.token = token;
             this.pause = pause;
+            this.pitch = pitch;
             this.boost = boost;
             this.ranges = ranges;
             this.lead = ranges == null && request.getCharSequenceText() != null
@@ -315,7 +321,23 @@ public final class PhononService extends TextToSpeechService {
                         if (ranges.accept(startFrame + frame, start, end)) callback.rangeStart(startFrame + frame, start, end);
                         return true;
                     };
-            return engine.speak(prompt.text(), voice, request.getSpeechRate(), request.getPitch(), pause, this::audio, markers);
+            int rate = request.getSpeechRate();
+            if (ranges != null || voice.importFile() != null || run.usesFallback()
+                    || run.text().length() != request.getCharSequenceText().length()
+                    || !CueCache.allowed(run.text()) || !BootStorage.unlocked(PhononService.this)) {
+                return engine.speak(prompt.text(), voice, rate, pitch, pause, this::audio, markers);
+            }
+            var key = new CueCache.Key(voice.id(), run.text(), rate, pitch, pause.nativeMode);
+            byte[] hit = cues.get(key);
+            if (hit != null) return audio(hit, hit.length);
+
+            var capture = new CueCache.Capture();
+            boolean ok = engine.speak(prompt.text(), voice, rate, pitch, pause, (pcm, length) -> {
+                capture.append(pcm, length);
+                return audio(pcm, length);
+            });
+            if (ok && !stopped && !destroyed && token == generation.get()) cues.put(key, capture);
+            return ok;
         }
 
         private boolean audio(byte[] pcm, int length) {
@@ -346,6 +368,7 @@ public final class PhononService extends TextToSpeechService {
         new Thread(() -> {
             synchronized (ENGINE_LOCK) {
                 ENGINES.clear();
+                cues.clear();
             }
         }, "Phonon shutdown").start();
         super.onDestroy();

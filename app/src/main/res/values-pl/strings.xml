@@ -13,6 +13,8 @@
     <string name="manage_imported_voices">Zarządzaj zaimportowanymi głosami</string>
     <string name="fallback_button">Głos zastępczy do czytania</string>
     <string name="volume_boost">Wzmacnianie głośności</string>
+    <string name="ignore_system_pitch">Ignoruj systemowe zmiany wysokości głosu</string>
+    <string name="help_ignore_system_pitch">Głos zachowuje naturalną wysokość, nawet gdy Android żąda jej podwyższenia lub obniżenia.</string>
     <string name="preview">Podgląd</string>
     <string name="play_when_voice_changes">Odtwarzaj przy zmianie głosu</string>
     <string name="test_text">Tekst do testu</string>
@@ -154,4 +156,5 @@
     <string name="system_default">Domyślny język systemu</string>
     <string name="app_language_hint">Zmienia język menu i pomocy, ale nie zmienia głosu.</string>
     <string name="app_language_value">Język aplikacji: %1$s</string>
+    <string name="help_2012">Francuskie głosy wyraźniej odczytują pozycje na listach, np. 11 sur 33. Możesz ignorować systemowe zmiany wysokości głosu. Przy dużej szybkości mowa może nieznacznie zwolnić, aby ograniczyć trzaski. Powtarzane komunikaty nawigacyjne mogą korzystać z ostatnio wygenerowanego dźwięku.</string>
 </resources>

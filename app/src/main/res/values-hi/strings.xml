@@ -13,6 +13,8 @@
     <string name="manage_imported_voices">आयात की गई आवाज़ें प्रबंधित करें</string>
     <string name="fallback_button">पढ़ने के लिए वैकल्पिक आवाज़</string>
     <string name="volume_boost">आवाज़ की तेज़ी बढ़ाएँ</string>
+    <string name="ignore_system_pitch">सिस्टम के पिच बदलावों को अनदेखा करें</string>
+    <string name="help_ignore_system_pitch">Android के पिच बढ़ाने या घटाने पर भी आवाज़ की स्वाभाविक पिच बनी रहती है।</string>
     <string name="preview">प्रीव्यू</string>
     <string name="play_when_voice_changes">आवाज़ बदलने पर प्ले करें</string>
     <string name="test_text">टेस्ट टेक्स्ट</string>
@@ -150,4 +152,5 @@
     <string name="system_default">सिस्टम की डिफ़ॉल्ट भाषा</string>
     <string name="app_language_hint">इससे मेन्यू और मदद की भाषा बदलती है, बोलने की आवाज़ नहीं।</string>
     <string name="app_language_value">ऐप की भाषा: %1$s</string>
+    <string name="help_2012">फ़्रेंच आवाज़ें सूची के स्थानों को अब और साफ़ पढ़ती हैं, जैसे 11 sur 33। आप सिस्टम के पिच बदलावों को अनदेखा कर सकते हैं। तेज़ गति पर खड़खड़ाहट घटाने के लिए बोलने की गति थोड़ी कम हो सकती है। बार-बार आने वाले नेविगेशन संदेशों के लिए हाल का ऑडियो फिर इस्तेमाल हो सकता है।</string>
 </resources>

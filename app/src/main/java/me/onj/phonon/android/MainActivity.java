@@ -158,6 +158,13 @@ public final class MainActivity extends Activity {
         volumeBoost.setOnCheckedChangeListener((view, checked) ->
                 preferences.edit().putBoolean(VolumeBoost.KEY, checked).apply());
         page.addView(volumeBoost);
+        CheckBox ignorePitch = new CheckBox(this);
+        ignorePitch.setText(R.string.ignore_system_pitch);
+        SharedPreferences speech = BootStorage.speechPreferences(this);
+        ignorePitch.setChecked(speech.getBoolean(BootStorage.IGNORE_SYSTEM_PITCH, false));
+        ignorePitch.setOnCheckedChangeListener((view, checked) ->
+                speech.edit().putBoolean(BootStorage.IGNORE_SYSTEM_PITCH, checked).apply());
+        page.addView(ignorePitch);
         heading(page, getString(R.string.preview), 20);
         CheckBox autoPlay = new CheckBox(this);
         autoPlay.setText(getString(R.string.play_when_voice_changes));
@@ -307,10 +314,12 @@ public final class MainActivity extends Activity {
     private void showHelp() {
         ScrollView scroll = new ScrollView(this);
         LinearLayout page = paddedPage(scroll);
-        helpSection(page, getString(R.string.whats_new, BuildConfig.VERSION_NAME), getString(R.string.help_current));
+        helpSection(page, getString(R.string.whats_new, BuildConfig.VERSION_NAME), getString(R.string.help_2012));
+        helpSection(page, getString(R.string.whats_new, "2.0.11"), getString(R.string.help_current));
         helpSection(page, getString(R.string.whats_new, "2.0.10"), getString(R.string.help_changes));
         helpSection(page, getString(R.string.use_with_talkback), getString(R.string.help_talkback));
         helpSection(page, getString(R.string.voices_and_controls), getString(R.string.help_controls));
+        helpSection(page, getString(R.string.ignore_system_pitch), getString(R.string.help_ignore_system_pitch));
         helpSection(page, getString(R.string.reading_fallback), getString(R.string.help_fallback));
         helpSection(page, getString(R.string.downloadable_languages), getString(R.string.help_packs));
         helpSection(page, getString(R.string.word_highlighting), getString(R.string.help_highlighting));
@@ -831,6 +840,9 @@ public final class MainActivity extends Activity {
                 : currentDefault.getLocale();
         VoiceCatalog.useForSystem(this, voice, locale);
         refreshSystemVoice();
+        String engine = android.provider.Settings.Secure.getString(
+                getContentResolver(), android.provider.Settings.Secure.TTS_DEFAULT_SYNTH);
+        if (!getPackageName().equals(engine)) openSpeechSettings();
     }
 
     private void refreshSystemVoice() {

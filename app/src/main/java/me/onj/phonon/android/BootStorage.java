@@ -5,6 +5,8 @@ import android.content.SharedPreferences;
 import android.os.UserManager;
 
 final class BootStorage {
+    static final String IGNORE_SYSTEM_PITCH = "ignoreSystemPitch";
+
     private BootStorage() {}
 
     static boolean unlocked(Context context) {

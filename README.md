@@ -16,6 +16,12 @@ here. Gradium makes the speech models and decides what to add to them.
 - Request new voices, languages, or expressive and emotional speaking styles
   through [Gradium's Phonon feedback form](https://gradium.ai/feedback?product=on-device-tts&type=improvement).
 
+## What's new in 2.0.12
+
+- French voices now spell out list positions such as 11 sur 33 to help prevent skipped or repeated numbers.
+- You can ignore system pitch changes. At high rates, speech can slow down slightly to reduce crackling. Repeated navigation cues can reuse recent audio.
+- If Phonon is not the preferred engine, choosing a system voice opens Android text-to-speech settings.
+
 ## What's new in 2.0.11
 
 - Choose App language on the main screen to change menus and Help independently

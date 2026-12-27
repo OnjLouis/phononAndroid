@@ -34,6 +34,10 @@ final class SpeechPrompt {
     }
 
     static Result prepare(String text, Locale locale, boolean trackOffsets) {
+        if ("fr".equals(locale.getLanguage()) && text.length() >= 7 && text.length() <= 96) {
+            var position = FrenchPosition.prepare(text, trackOffsets);
+            if (position != null) return position;
+        }
         String spelling = SpellingPrompts.name(text, locale);
         if (spelling != null) {
             List<Edit> edits = trackOffsets ? List.of(new Edit(0, text.length(), spelling.length())) : List.of();

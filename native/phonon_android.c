@@ -2,7 +2,9 @@
 #include <jni.h>
 #include <math.h>
 #include <stdint.h>
+#include <time.h>
 #include "pause_length.h"
+#include "playback_pace.h"
 #include "ptts.h"
 
 extern bool phonon_register_imported_voice(PttsHandle *handle, const char *path);
@@ -24,6 +26,8 @@ typedef struct {
     jmethodID mark;
     jbyteArray output;
     sonicStream sonic;
+    PlaybackPace pace;
+    int64_t previous_end;
     PauseLength pause;
     float buffered[BLOCK_SAMPLES];
     size_t buffered_count;
@@ -85,9 +89,22 @@ static bool drain(Render *state) {
     return true;
 }
 
+static int64_t monotonic_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
+}
+
 static bool frames(const float *pcm, size_t samples, void *user) {
     Render *state = user;
     JNIEnv *env = state->env;
+    // Exclude time spent blocked in Android's audioAvailable callback.
+    if (state->previous_end && samples) {
+        float speed = state->pace.speed;
+        adapt_pace(&state->pace, samples * 1000.f / SAMPLE_RATE,
+                   (monotonic_us() - state->previous_end) / 1000.f);
+        if (speed != state->pace.speed) sonicSetSpeed(state->sonic, state->pace.speed);
+    }
     // Quiet audio can be withheld in the opt-in modes; keep cancellation live.
     if (state->pause.mode != PAUSE_DEFAULT &&
         ((*env)->CallBooleanMethod(env, state->sink, state->accept, state->output, 0) != JNI_TRUE ||
@@ -102,6 +119,7 @@ static bool frames(const float *pcm, size_t samples, void *user) {
         pcm += count;
         samples -= count;
     }
+    if (state->pace.speed > 0) state->previous_end = monotonic_us();
     return true;
 }
 
@@ -128,7 +146,8 @@ JNIEXPORT jboolean JNICALL Java_me_onj_phonon_android_NativeEngine_registerImpor
 
 JNIEXPORT jboolean JNICALL Java_me_onj_phonon_android_NativeEngine_render(
     JNIEnv *env, jclass cls, jlong pointer, jbyteArray text, jbyteArray lang,
-    jbyteArray voice, jfloat speed, jfloat pitch, jint pause, jobject sink, jobject markers, jfloat duration_delta) {
+    jbyteArray voice, jfloat speed, jfloat pitch, jint pause, jobject sink, jobject markers, jfloat duration_delta,
+    jboolean pace_passage) {
     (void)cls;
     PttsHandle *handle = (PttsHandle *)(intptr_t)pointer;
     jbyte *content = NULL, *language = NULL, *name = NULL;
@@ -152,6 +171,7 @@ JNIEXPORT jboolean JNICALL Java_me_onj_phonon_android_NativeEngine_render(
         if (!state.sonic) goto done;
         sonicSetSpeed(state.sonic, speed);
         sonicSetPitch(state.sonic, pitch);
+        if (pace_passage && speed > 1.5f) state.pace.speed = speed;
     }
     if (markers && !state.sonic && state.pause.mode == PAUSE_DEFAULT) {
         jclass type = (*env)->GetObjectClass(env, markers);
