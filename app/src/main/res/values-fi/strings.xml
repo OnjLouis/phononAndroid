@@ -153,4 +153,5 @@
     <string name="app_language_hint">Vaihtaa valikoiden ja ohjeiden kielen, ei puheääntä.</string>
     <string name="app_language_value">Sovelluksen kieli: %1$s</string>
     <string name="help_2012">Ranskankieliset äänet lukevat luettelon kohdat, kuten 11 sur 33, selkeämmin. Voit ohittaa järjestelmän äänenkorkeuden muutokset. Suurella nopeudella puhe voi hidastua hieman rätinän vähentämiseksi. Toistuvissa siirtymisilmoituksissa voidaan käyttää aiemmin tuotettua ääntä.</string>
+    <string name="help_2013">Saksankieliset äänet lukevat tallenteiden nimet ja luvut selkeämmin. Murtolukujen ja tulosten lukeminen parani useilla kielillä. Virkkeiden väliset tauot ovat luontevampia.</string>
 </resources>

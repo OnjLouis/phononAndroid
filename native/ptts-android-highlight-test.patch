@@ -1,0 +1,35 @@
+diff --git a/ptts/src/align.rs b/ptts/src/align.rs
+--- a/ptts/src/align.rs
++++ b/ptts/src/align.rs
+@@ -737,6 +737,31 @@
+     }
+ 
+     #[test]
++    fn german_take_labels_keep_original_offsets_across_sentences() {
++        let text = "Aufnahme-42 wurde gespeichert. Take-21 bleibt erhalten.";
++        let chunks = crate::plan::chunks(&Words, text, Normalize::for_lang(Lang::De), 5, 12.5).unwrap();
++        assert_eq!(chunks.len(), 2);
++        let map = map_utterance(text, &chunks, &Words).unwrap();
++        assert_eq!(map.words().collect::<Vec<_>>(), ["Aufnahme-42", "wurde", "gespeichert", "Take-21", "bleibt", "erhalten"]);
++        for w in &map.words {
++            assert_eq!(&text[w.start_byte..w.end_byte], w.word);
++        }
++        let mut clock = map.clock(12.5);
++        for (i, label) in ["Aufnahme-42", "Take-21"].iter().enumerate() {
++            clock.begin_chunk();
++            let n = map.token_words[i].len();
++            let mut timings = Vec::new();
++            for j in 0..n {
++                let mut weights = vec![0.0; n];
++                weights[j] = 1.0;
++                timings.extend(clock.push(&weights));
++            }
++            timings.extend(clock.end_chunk());
++            assert!(timings.iter().any(|word| word.word == *label));
++        }
++    }
++
++    #[test]
+     fn a_rewrite_that_grows_a_word_still_points_at_the_original() {
+         let text = "It costs $2 today.";
+         let normalize = Normalize::for_lang(Lang::En);

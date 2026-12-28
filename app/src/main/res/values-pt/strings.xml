@@ -155,4 +155,5 @@
     <string name="app_language_hint">Altera o idioma dos menus e da ajuda, sem mudar a voz.</string>
     <string name="app_language_value">Idioma do aplicativo: %1$s</string>
     <string name="help_2012">As vozes francesas leem com mais clareza posições em listas como 11 sur 33. É possível ignorar mudanças de tom do sistema. Em velocidades altas, a fala pode ficar um pouco mais lenta para reduzir os estalos. Avisos de navegação repetidos podem reutilizar áudio recente.</string>
+    <string name="help_2013">Leitura mais clara de nomes de gravações e números em alemão, melhor leitura de frações e resultados em mais idiomas e pausas mais naturais entre frases.</string>
 </resources>

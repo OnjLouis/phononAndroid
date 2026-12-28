@@ -155,4 +155,5 @@
     <string name="app_language_hint">Modifie la langue des menus et de l’aide, sans changer la voix.</string>
     <string name="app_language_value">Langue de l’app : %1$s</string>
     <string name="help_2012">Les voix françaises lisent plus clairement les positions dans les listes, par exemple 11 sur 33. Vous pouvez ignorer les changements de hauteur du système. À débit élevé, la parole peut ralentir un peu pour réduire les grésillements. Les annonces de navigation répétées peuvent réutiliser le son récent.</string>
+    <string name="help_2013">Les noms des enregistrements et les nombres sont plus clairs en allemand. La lecture des fractions et des scores s’améliore dans plusieurs langues. Les pauses entre les phrases sont plus naturelles.</string>
 </resources>

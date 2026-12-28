@@ -153,4 +153,5 @@
     <string name="app_language_hint">Endrer språket i menyene og hjelpen, ikke stemmen som leser.</string>
     <string name="app_language_value">Appspråk: %1$s</string>
     <string name="help_2012">Franske stemmer leser listeposisjoner som 11 sur 33 tydeligere. Du kan ignorere endringer i tonehøyde fra systemet. Ved høy hastighet kan talen gå litt saktere for å redusere knitring. Gjentatte navigasjonsmeldinger kan bruke nylig generert lyd på nytt.</string>
+    <string name="help_2013">Tyske stemmer leser opptaksnavn og tall tydeligere. Brøker og resultater leses bedre på flere språk, og pausene mellom setninger er mer naturlige.</string>
 </resources>

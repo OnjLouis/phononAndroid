@@ -153,4 +153,5 @@
     <string name="app_language_hint">Ändrar språket i menyerna och hjälpen, inte rösten som läser.</string>
     <string name="app_language_value">Appspråk: %1$s</string>
     <string name="help_2012">Franska röster läser listpositioner som 11 sur 33 tydligare. Du kan ignorera systemets ändringar av tonhöjd. Vid hög hastighet kan talet sakta ned något för att minska knaster. Upprepade navigeringsmeddelanden kan återanvända ljud som nyligen skapats.</string>
+    <string name="help_2013">Tyska röster läser upp inspelningsnamn och tal tydligare. Bråk och resultat läses bättre på fler språk och pauserna mellan meningar är naturligare.</string>
 </resources>
