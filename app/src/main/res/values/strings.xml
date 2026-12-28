@@ -154,4 +154,5 @@
     <string name="app_language_value">App language: %1$s</string>
     <string name="help_2012">French voices read list positions such as 11 sur 33 more clearly. You can ignore system pitch changes. At high rates, speech can slow down slightly to reduce crackling. Repeated navigation cues can reuse recent audio.</string>
     <string name="help_2013">Clearer German recording names and numbers, improved fractions and scores in more languages, and more natural sentence breaks.</string>
+    <string name="help_2014">Full dates with slashes are easier to understand in all 15 languages. Polish scores and ratios use more natural wording.</string>
 </resources>

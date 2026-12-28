@@ -158,4 +158,5 @@
     <string name="app_language_value">Język aplikacji: %1$s</string>
     <string name="help_2012">Francuskie głosy wyraźniej odczytują pozycje na listach, np. 11 sur 33. Możesz ignorować systemowe zmiany wysokości głosu. Przy dużej szybkości mowa może nieznacznie zwolnić, aby ograniczyć trzaski. Powtarzane komunikaty nawigacyjne mogą korzystać z ostatnio wygenerowanego dźwięku.</string>
     <string name="help_2013">Niemieckie głosy wyraźniej czytają nazwy nagrań i liczby. Poprawiono odczytywanie ułamków i wyników w kolejnych językach. Pauzy między zdaniami są bardziej naturalne.</string>
+    <string name="help_2014">Pełne daty z ukośnikami są bardziej zrozumiałe we wszystkich 15 językach. Wyniki i proporcje brzmią naturalniej po polsku.</string>
 </resources>

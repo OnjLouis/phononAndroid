@@ -156,4 +156,5 @@
     <string name="app_language_value">Langue de l’app : %1$s</string>
     <string name="help_2012">Les voix françaises lisent plus clairement les positions dans les listes, par exemple 11 sur 33. Vous pouvez ignorer les changements de hauteur du système. À débit élevé, la parole peut ralentir un peu pour réduire les grésillements. Les annonces de navigation répétées peuvent réutiliser le son récent.</string>
     <string name="help_2013">Les noms des enregistrements et les nombres sont plus clairs en allemand. La lecture des fractions et des scores s’améliore dans plusieurs langues. Les pauses entre les phrases sont plus naturelles.</string>
+    <string name="help_2014">Les dates complètes avec des barres obliques sont plus claires dans les 15 langues. Les scores et les rapports sont plus naturels en polonais.</string>
 </resources>

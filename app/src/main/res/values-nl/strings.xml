@@ -154,4 +154,5 @@
     <string name="app_language_value">App-taal: %1$s</string>
     <string name="help_2012">Franse stemmen lezen lijstposities zoals 11 sur 33 duidelijker voor. Je kunt toonhoogtewijzigingen van het systeem negeren. Bij hoge snelheid kan de spraak iets vertragen om gekraak te verminderen. Herhaalde navigatiemeldingen kunnen recente audio hergebruiken.</string>
     <string name="help_2013">Duitse stemmen lezen opnamenamen en getallen duidelijker voor. Breuken en uitslagen klinken beter in meer talen en de pauzes tussen zinnen zijn natuurlijker.</string>
+    <string name="help_2014">Volledige datums met schuine strepen zijn in alle 15 talen beter te verstaan. In het Pools klinken scores en verhoudingen natuurlijker.</string>
 </resources>

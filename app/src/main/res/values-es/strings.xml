@@ -156,4 +156,5 @@
     <string name="app_language_value">Idioma de la aplicación: %1$s</string>
     <string name="help_2012">Las voces francesas leen con más claridad posiciones en listas como 11 sur 33. Puedes ignorar los cambios de tono del sistema. A velocidades altas, el habla puede ralentizarse un poco para reducir los chasquidos. Se puede reutilizar el audio reciente de avisos de navegación repetidos.</string>
     <string name="help_2013">Mejor lectura de nombres de grabaciones y números en alemán, de fracciones y resultados en más idiomas y pausas más naturales entre frases.</string>
+    <string name="help_2014">Las fechas completas con barras se entienden mejor en los 15 idiomas. Los resultados y las proporciones suenan más naturales en polaco.</string>
 </resources>

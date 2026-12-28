@@ -154,4 +154,5 @@
     <string name="app_language_value">App-Sprache: %1$s</string>
     <string name="help_2012">Französische Stimmen lesen Listenpositionen wie 11 sur 33 deutlicher vor. Tonhöhenänderungen des Systems lassen sich ignorieren. Bei hohem Tempo kann die Sprache etwas langsamer werden, um Knistern zu verringern. Für wiederholte Navigationsansagen kann Phonon kürzlich erzeugtes Audio verwenden.</string>
     <string name="help_2013">Aufnahmenamen und Zahlen werden auf Deutsch deutlicher vorgelesen. Brüche und Spielstände klingen in weiteren Sprachen besser, Satzpausen natürlicher.</string>
+    <string name="help_2014">Vollständige Datumsangaben mit Schrägstrichen sind in allen 15 Sprachen leichter verständlich. Polnische Spielstände und Verhältnisse klingen natürlicher.</string>
 </resources>

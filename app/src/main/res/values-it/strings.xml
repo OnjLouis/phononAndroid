@@ -156,4 +156,5 @@
     <string name="app_language_value">Lingua dell’app: %1$s</string>
     <string name="help_2012">Le voci francesi leggono più chiaramente le posizioni negli elenchi, ad esempio 11 sur 33. Puoi ignorare i cambi di tono del sistema. A velocità elevate, il parlato può rallentare leggermente per ridurre i crepitii. Gli avvisi di navigazione ripetuti possono riutilizzare l’audio recente.</string>
     <string name="help_2013">Lettura più chiara dei nomi delle registrazioni e dei numeri in tedesco, frazioni e punteggi migliorati in più lingue e pause più naturali tra le frasi.</string>
+    <string name="help_2014">Le date complete con barre sono più chiare in tutte le 15 lingue. In polacco i punteggi e i rapporti suonano più naturali.</string>
 </resources>

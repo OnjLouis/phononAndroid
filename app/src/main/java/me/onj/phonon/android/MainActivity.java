@@ -314,7 +314,8 @@ public final class MainActivity extends Activity {
     private void showHelp() {
         ScrollView scroll = new ScrollView(this);
         LinearLayout page = paddedPage(scroll);
-        helpSection(page, getString(R.string.whats_new, BuildConfig.VERSION_NAME), getString(R.string.help_2013));
+        helpSection(page, getString(R.string.whats_new, BuildConfig.VERSION_NAME), getString(R.string.help_2014));
+        helpSection(page, getString(R.string.whats_new, "2.0.13"), getString(R.string.help_2013));
         helpSection(page, getString(R.string.whats_new, "2.0.12"), getString(R.string.help_2012));
         helpSection(page, getString(R.string.whats_new, "2.0.11"), getString(R.string.help_current));
         helpSection(page, getString(R.string.whats_new, "2.0.10"), getString(R.string.help_changes));
