@@ -16,6 +16,11 @@ here. Gradium makes the speech models and decides what to add to them.
 - Request new voices, languages, or expressive and emotional speaking styles
   through [Gradium's Phonon feedback form](https://gradium.ai/feedback?product=on-device-tts&type=improvement).
 
+## What's new in 2.0.16
+
+Fixed a crash on opening Phonon when no accessibility service is enabled.
+The app still announces voice preparation and readiness with TalkBack.
+
 ## What's new in 2.0.14
 
 Full slash dates now use local month names or the usual spoken date form in all 15 languages. For ambiguous dates, US English reads month first and UK English reads day first. Polish scores and ratios use clearer number endings.

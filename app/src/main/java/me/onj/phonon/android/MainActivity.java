@@ -22,6 +22,7 @@ import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.MenuItem;
 import android.view.View;
+import android.view.accessibility.AccessibilityManager;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -290,10 +291,17 @@ public final class MainActivity extends Activity {
             status.setText(preparationStatus);
         } else {
             // An already-visible initial status has no setText event when focus arrives.
+            AccessibilityManager manager = getSystemService(AccessibilityManager.class);
+            if (manager == null || !manager.isEnabled()) return;
             var event = android.view.accessibility.AccessibilityEvent.obtain(
                     android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
             event.setContentChangeTypes(android.view.accessibility.AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT);
-            status.sendAccessibilityEventUnchecked(event);
+            try {
+                status.sendAccessibilityEventUnchecked(event);
+            } catch (IllegalStateException error) {
+                // Accessibility may have been switched off between the check and dispatch.
+                if (manager.isEnabled()) throw error;
+            }
         }
     }
 
